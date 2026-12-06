@@ -1,23 +1,89 @@
-// Ink renderer: scene is drawn into a data buffer (shade, inkId, normal.xy) + depth, then a
-// full-screen "pen on lined paper" pass draws outlines, hatching, paper grain and ruled lines.
+// Toon renderer. The scene is drawn into a small G-buffer (flags, material id, view normal.xy) plus
+// depth, then a chain of full-screen passes turns it into a cel-shaded storybook frame:
+//   1. a shadow map from the sun (orthographic, covers the whole level)
+//   2. composite: two-tone cel lighting with comic halftone at the terminator, cast shadows, rim and
+//      metal highlights, tinted outlines, a painted sky with toon clouds and a sun, aerial haze
+//   3. bloom (bright pass + two blur levels) and god rays (radial blur of the sunlit sky)
+//   4. a 1x1 pass that measures how much of the sun is visible, for the lens flare
+//   5. final: bloom, rays, lens flare, grading, vignette and the hurt / flash / slow-mo overlays
+// Every material in the game still comes from makeInkMaterial({ ink }); "ink" is now a material id
+// into the palette below.
 import * as THREE from 'three';
 
-export const INK = { BLUE: 0, RED: 1, BLACK: 2, ORANGE: 3, GREEN: 4, PINK: 5 };
-export const INK_COLORS = [
-  new THREE.Vector3(0.10, 0.19, 0.76), // blue ballpoint
-  new THREE.Vector3(0.86, 0.12, 0.20), // red pen
-  new THREE.Vector3(0.18, 0.20, 0.26), // graphite
-  new THREE.Vector3(0.92, 0.55, 0.08), // orange highlighter
-  new THREE.Vector3(0.12, 0.60, 0.30), // green
-  new THREE.Vector3(0.90, 0.40, 0.66), // pink eraser
+// material ids. The first six keep their old names so the rest of the code did not have to change:
+// BLUE is stone, ORANGE is wood, GREEN is grass, PINK is magic. "fill" now means unlit / glowing.
+export const INK = { BLUE: 0, RED: 1, BLACK: 2, ORANGE: 3, GREEN: 4, PINK: 5, SKIN: 6, CLOUD: 7, WATER: 8, LEATHER: 9, GOLD: 10, STEEL: 11, GOBLIN: 12, OGRE: 13, TUFT: 14, FOLIAGE: 15, BLOOD: 16, FLESH: 17, BONE: 18, GORE: 19, SMOKE: 20, FIRE: 21, ARCANE: 22, BOLT: 23 };
+export const STONE = INK.BLUE, WOOD = INK.ORANGE;
+const V = (r, g, b) => new THREE.Vector3(r, g, b);
+const V4 = (r, g, b, a = 0) => new THREE.Vector4(r, g, b, a);
+// lit colour (rgb) + specular strength (a)
+const PAL_LIT = [
+  V4(0.86, 0.83, 0.76, 0.0),  // stone: warm limestone
+  V4(0.90, 0.27, 0.22, 0.0),  // red: roofs, banners, cloth
+  V4(0.30, 0.28, 0.36, 0.5),  // black: iron
+  V4(0.80, 0.60, 0.40, 0.0),  // wood
+  V4(0.50, 0.78, 0.30, 0.0),  // grass
+  V4(0.96, 0.52, 0.92, 0.3),  // magic
+  V4(1.00, 0.80, 0.64, 0.0),  // skin
+  V4(1.00, 1.00, 1.00, 0.0),  // cloud
+  V4(0.34, 0.72, 0.92, 0.9),  // water
+  V4(0.56, 0.36, 0.22, 0.0),  // leather
+  V4(0.92, 0.72, 0.30, 0.8),  // gold
+  V4(0.80, 0.85, 0.92, 1.0),  // steel
+  V4(0.62, 0.78, 0.28, 0.0),  // goblin
+  V4(0.60, 0.66, 0.56, 0.0),  // ogre
+  V4(0.66, 0.88, 0.36, 0.0),  // grass tufts
+  V4(0.34, 0.66, 0.30, 0.0),  // foliage
+  V4(0.40, 0.01, 0.035, 1.0), // blood: almost black-red, wet and glossy
+  V4(0.90, 0.42, 0.44, 0.35), // flesh
+  V4(0.97, 0.93, 0.82, 0.2),  // bone
+  V4(0.40, 0.06, 0.10, 0.7),  // gore: darker meat and offal
+  V4(0.50, 0.48, 0.52, 0.0),  // smoke
+  V4(1.00, 0.85, 0.40, 0.0),  // fire (lit fallback; it is drawn as glow)
+  V4(0.62, 0.36, 0.95, 0.4),  // arcane violet
+  V4(0.75, 0.90, 1.00, 0.6),  // lightning
 ];
-export const LIGHT_WORLD = new THREE.Vector3(0.38, 0.82, 0.42).normalize();
-export const shared = { uLightDir: { value: new THREE.Vector3(0, 1, 0) }, uTime: { value: 0 } };
+// shadow colour: hue-shifted toward blue/purple, the way painted shadows are
+const PAL_SHD = [
+  V(0.46, 0.48, 0.64), V(0.52, 0.12, 0.26), V(0.13, 0.11, 0.20), V(0.48, 0.28, 0.27),
+  V(0.20, 0.44, 0.38), V(0.56, 0.24, 0.66), V(0.78, 0.48, 0.48), V(0.68, 0.74, 0.92),
+  V(0.14, 0.34, 0.58), V(0.30, 0.17, 0.17), V(0.70, 0.42, 0.24), V(0.40, 0.44, 0.60),
+  V(0.28, 0.44, 0.24), V(0.30, 0.36, 0.38), V(0.30, 0.52, 0.36), V(0.13, 0.32, 0.30),
+  V(0.13, 0.00, 0.025), V(0.52, 0.16, 0.24), V(0.62, 0.58, 0.62), V(0.16, 0.02, 0.06),
+  V(0.22, 0.22, 0.30), V(0.70, 0.40, 0.20), V(0.28, 0.14, 0.50), V(0.35, 0.45, 0.70),
+];
+// glow colour for "fill" (unlit) surfaces: effects, eyes, magic, hit flashes. Above 1 blooms.
+const PAL_GLOW = [
+  V(0.55, 0.85, 1.60), V(1.60, 0.30, 0.22), V(0.06, 0.05, 0.09), V(1.80, 0.95, 0.30),
+  V(0.60, 1.50, 0.50), V(1.70, 0.55, 1.70), V(1.40, 1.30, 1.20), V(1.30, 1.30, 1.30),
+  V(0.50, 1.10, 1.60), V(0.40, 0.25, 0.16), V(1.80, 1.40, 0.50), V(1.50, 1.55, 1.65),
+  V(1.30, 1.45, 1.10), V(1.30, 1.35, 1.30), V(0.70, 1.00, 0.40), V(0.40, 0.80, 0.40),
+  V(0.30, 0.00, 0.03), V(0.85, 0.40, 0.42), V(0.95, 0.92, 0.82), V(0.30, 0.04, 0.08),
+  V(0.30, 0.29, 0.32), V(2.60, 2.05, 1.05), V(1.30, 0.45, 2.60), V(1.50, 2.10, 3.00),
+];
+// the sun: low in the north-east so it lights the castle side-on and sits in view at the start
+export const LIGHT_WORLD = new THREE.Vector3(0.38, 0.40, -0.83).normalize();
+export const shared = { uLightDir: { value: new THREE.Vector3(0, 1, 0) }, uTime: { value: 0 },
+  // Void Slash chasms (up to three): a strip from uCutO out along uCutF, half width uCutW across uCutN.
+  // Everything inside is erased (and has no collision, see World.holes); everything near it melts
+  // toward it as uCutMelt rises, glowing molten at the rim. uCutW = 0 means the slot is empty.
+  uCutO: { value: [new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3()] }, uCutF: { value: [new THREE.Vector3(0, 0, -1), new THREE.Vector3(0, 0, -1), new THREE.Vector3(0, 0, -1)] },
+  uCutN: { value: [new THREE.Vector3(1, 0, 0), new THREE.Vector3(1, 0, 0), new THREE.Vector3(1, 0, 0)] }, uCutW: { value: [0, 0, 0] }, uCutMelt: { value: [0, 0, 0] } };
+const CUT_UNIFORMS = () => ({ uCutO: shared.uCutO, uCutF: shared.uCutF, uCutN: shared.uCutN, uCutW: shared.uCutW, uCutMelt: shared.uCutMelt });
+const CUT_GLSL = /* glsl */`
+uniform vec3 uCutO[3]; uniform vec3 uCutF[3]; uniform vec3 uCutN[3]; uniform float uCutW[3]; uniform float uCutMelt[3];`;
 
 const inkVert = /* glsl */`
 varying vec3 vNormalV;
 varying vec4 vColorData;
 uniform float uTime;
+uniform float uSway;
+uniform float uView;
+${CUT_GLSL}
+varying vec3 vWorld;
+#ifdef VERTEX_INK
+attribute float aInk;
+#endif
 void main() {
   vec3 transformed = position;
   vec3 objectNormal = normal;
@@ -27,197 +93,550 @@ void main() {
   #endif
   #ifdef USE_INSTANCING_COLOR
     vColorData = vec4(instanceColor, 1.0);
+  #elif defined(VERTEX_INK)
+    vColorData = vec4(aInk, 0.0, 0.0, 1.0);      // voxel chunks carry their material per vertex
   #else
     vColorData = vec4(0.0, 0.0, 0.0, -1.0);
   #endif
-  vec4 mvPosition = modelViewMatrix * vec4(transformed, 1.0);
+  if (uSway > 0.5) {
+    // grass and flowers lean in the wind and shade like the ground they grow from
+    float h = max(position.y, 0.0);
+    vec3 wp = (modelMatrix * vec4(transformed, 1.0)).xyz;
+    float gust = sin(uTime * 0.7 + wp.x * 0.05 + wp.z * 0.04);
+    transformed.x += (sin(uTime * 1.9 + wp.x * 0.45 + wp.z * 0.3) * 0.5 + gust * 0.7) * 0.14 * h;
+    transformed.z += cos(uTime * 1.5 + wp.x * 0.3 - wp.z * 0.4) * 0.09 * h;
+    objectNormal = vec3(0.0, 1.0, 0.0);
+  }
+  vec4 wp = modelMatrix * vec4(transformed, 1.0); vWorld = wp.xyz;
   vNormalV = normalize(normalMatrix * objectNormal);
-  gl_Position = projectionMatrix * mvPosition;
+  gl_Position = projectionMatrix * viewMatrix * wp;
 }`;
 
 const inkFrag = /* glsl */`
 precision highp float;
 uniform float uInk;
 uniform float uFill;
-uniform float uShadeScale;
-uniform float uShadeBias;
-uniform vec3 uLightDir;
+uniform float uView;
+${CUT_GLSL}
 varying vec3 vNormalV;
 varying vec4 vColorData;
+varying vec3 vWorld;
+float cutHash(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
+float cutNoise(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f); return mix(mix(cutHash(i), cutHash(i + vec2(1, 0)), f.x), mix(cutHash(i + vec2(0, 1)), cutHash(i + vec2(1, 1)), f.x), f.y); }
 void main() {
   vec3 n = normalize(vNormalV);
   if (!gl_FrontFacing) n = -n;
-  float ndl = dot(n, uLightDir) * 0.5 + 0.5;
   float ink = uInk; float fill = uFill;
   if (vColorData.a > 0.0) { ink = vColorData.r; fill = vColorData.g; }
-  float shade = clamp(ndl * uShadeScale + uShadeBias, 0.0, 1.0);
-  if (fill > 0.5) shade = -1.0;
-  gl_FragColor = vec4(shade, ink, n.x, n.y);
+  #ifndef NO_CUT
+  // (voxels and rubble are destroyed for real by the Void Slash, so the cut leaves them alone)
+  if (uView < 0.5) for (int i = 0; i < 3; i++) {
+    // inside a chasm nothing exists; at its rim the cut faces glow molten; further out, molten
+    // patches and black char where the heat reached
+    if (uCutW[i] <= 0.0) continue;
+    vec3 rel = vWorld - uCutO[i]; float along = dot(rel, uCutF[i]); if (along < 0.5) continue;
+    float ao = abs(dot(rel, uCutN[i]));
+    if (ao < uCutW[i]) discard;
+    float edge = 1.0 - smoothstep(uCutW[i], uCutW[i] + 1.5, ao);
+    float heat = uCutMelt[i] * (1.0 - smoothstep(uCutW[i], uCutW[i] + 10.0, ao));
+    float nn = cutNoise(vWorld.xz * 1.1 + vWorld.y * 0.8) * 0.65 + cutNoise(vWorld.xz * 3.7 - vWorld.y * 2.1) * 0.35;
+    if (edge > 0.55) { ink = 21.0; fill = 1.0; }
+    else if (edge > 0.12 + nn * 0.2) { ink = 3.0; fill = 1.0; }
+    else if (heat * (0.5 + nn) > 0.8) { ink = heat * nn > 0.55 ? 3.0 : 1.0; fill = 1.0; }
+    else if (heat > 0.15 && nn < heat * 0.9) { ink = 2.0; fill = 0.0; }
+  }
+  #endif
+  // octahedral encoding keeps the whole view-space normal, including ones turned slightly away
+  // from the camera (the floor while you look up), in two channels
+  n /= abs(n.x) + abs(n.y) + abs(n.z);
+  vec2 e = n.z >= 0.0 ? n.xy : (1.0 - abs(n.yx)) * vec2(n.x >= 0.0 ? 1.0 : -1.0, n.y >= 0.0 ? 1.0 : -1.0);
+  // r: -1 unlit/glowing, 1 world surface, 2 the first-person weapon (no world-space detail on it)
+  gl_FragColor = vec4(fill > 0.5 ? -1.0 : (uView > 0.5 ? 2.0 : 1.0), ink, e.x, e.y);
 }`;
 
 export function makeInkMaterial(opts = {}) {
   const m = new THREE.ShaderMaterial({
     uniforms: {
-      uInk: { value: opts.ink ?? INK.BLUE }, uFill: { value: opts.fill ? 1 : 0 },
-      uShadeScale: { value: opts.shadeScale ?? 1.0 }, uShadeBias: { value: opts.shadeBias ?? 0.0 },
-      uLightDir: shared.uLightDir, uTime: shared.uTime,
+      uInk: { value: opts.ink ?? INK.BLUE }, uFill: { value: opts.fill ? 1 : 0 }, uSway: { value: opts.sway ? 1 : 0 }, uView: { value: opts.view ? 1 : 0 },
+      uTime: shared.uTime, ...CUT_UNIFORMS(),
     },
     vertexShader: inkVert, fragmentShader: inkFrag, side: opts.side ?? THREE.FrontSide,
   });
+  if (opts.vertexInk) m.defines = { VERTEX_INK: 1, NO_CUT: 1 }; else if (opts.noCut) m.defines = { NO_CUT: 1 };
   m.inkId = opts.ink ?? INK.BLUE;
   return m;
 }
+// Flame material for spline fire, arcane swirls and the like. Writes the same G-buffer as every
+// other material, as "glow", but picks its colour per pixel from scrolling noise: white-hot core,
+// orange body, red tongues, and the edges are eaten away so a tube reads as licking fire. aLife is
+// how old that part of the stream is (0 at the nozzle, 1 at the tip).
+const flameVert = /* glsl */`
+attribute float aLife;
+varying vec2 vUv; varying float vLife; varying vec3 vNormalV; varying vec3 vWorld;
+void main() {
+  vUv = uv; vLife = aLife; vNormalV = normalize(normalMatrix * normal);
+  vec4 wp = modelMatrix * vec4(position, 1.0); vWorld = wp.xyz;
+  gl_Position = projectionMatrix * viewMatrix * wp;
+}`;
+const flameFrag = /* glsl */`
+precision highp float;
+uniform float uTime; uniform vec3 uInks; uniform float uScroll; uniform float uErode; uniform float uAge;
+varying vec2 vUv; varying float vLife; varying vec3 vNormalV; varying vec3 vWorld;
+float h21(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
+float vn(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f); return mix(mix(h21(i), h21(i + vec2(1, 0)), f.x), mix(h21(i + vec2(0, 1)), h21(i + vec2(1, 1)), f.x), f.y); }
+void main() {
+  vec2 p = vec2(vUv.x * 6.0, vUv.y * 3.0 - uTime * uScroll);
+  float n = vn(p) * 0.6 + vn(p * 2.3 + 7.1) * 0.3 + vn(p * 5.1 + 3.3) * 0.1;
+  // the older the flame, the more of it burns away; the rim around the tube burns first
+  float rim = abs(fract(vUv.x * 2.0) - 0.5) * 2.0;
+  float life = clamp(vLife + uAge, 0.0, 1.5);
+  float body = n - life * uErode - rim * 0.18;
+  if (body < 0.18) discard;
+  float heat = body - life * 0.35;
+  float ink = heat > 0.5 ? uInks.x : heat > 0.3 ? uInks.y : uInks.z;
+  vec3 nn = normalize(vNormalV); if (!gl_FrontFacing) nn = -nn;
+  nn /= abs(nn.x) + abs(nn.y) + abs(nn.z);
+  vec2 e = nn.z >= 0.0 ? nn.xy : (1.0 - abs(nn.yx)) * vec2(nn.x >= 0.0 ? 1.0 : -1.0, nn.y >= 0.0 ? 1.0 : -1.0);
+  gl_FragColor = vec4(-1.0, ink, e.x, e.y);
+}`;
+export function makeFlameMaterial(opts = {}) {
+  return new THREE.ShaderMaterial({
+    uniforms: { uTime: shared.uTime, uInks: { value: new THREE.Vector3(opts.core ?? INK.FIRE, opts.mid ?? INK.ORANGE, opts.tip ?? INK.RED) }, uScroll: { value: opts.scroll ?? 3.0 }, uErode: { value: opts.erode ?? 0.75 }, uAge: { value: 0 } },
+    vertexShader: flameVert, fragmentShader: flameFrag, side: THREE.DoubleSide,
+  });
+}
 export function setInk(mat, ink) { mat.uniforms.uInk.value = ink; mat.inkId = ink; }
 export function setFill(mat, fill) { mat.uniforms.uFill.value = fill ? 1 : 0; }
+// mark everything under a first-person model so the composite leaves world-space detail off it
+export function markViewModel(root) { root.traverse((o) => { const ms = o.material ? (Array.isArray(o.material) ? o.material : [o.material]) : []; for (const m of ms) if (m.uniforms && m.uniforms.uView) m.uniforms.uView.value = 1; }); }
 
-const postVert = /* glsl */`
+const quadVert = /* glsl */`
 varying vec2 vUv;
 void main() { vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }`;
 
-const postFrag = /* glsl */`
-precision highp float;
-varying vec2 vUv;
-uniform sampler2D tScene;
-uniform sampler2D tDepth;
-uniform vec2 uRes;
-uniform float uAspect;
-uniform float uTime;
-uniform float uNear;
-uniform float uFar;
-uniform float uHurt;
-uniform float uFlash;
-uniform float uSlow;
-uniform float uLineSpacing;
-uniform float uLowHp;
-uniform vec3 uPaper;
-uniform vec3 uInks[6];
-uniform mat4 uInvProj;
-uniform mat4 uInvView;
-
+const NOISE = /* glsl */`
 float hash21(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
 float vnoise(vec2 p) {
   vec2 i = floor(p); vec2 f = fract(p); f = f * f * (3.0 - 2.0 * f);
   float a = hash21(i), b = hash21(i + vec2(1.0, 0.0)), c = hash21(i + vec2(0.0, 1.0)), d = hash21(i + vec2(1.0, 1.0));
   return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
 }
+float fbm(vec2 p) { float s = 0.0, a = 0.5; for (int i = 0; i < 5; i++) { s += a * vnoise(p); p = p * 2.03 + 17.1; a *= 0.5; } return s; }`;
+
+// ---------------- composite: the lit, outlined, hazy frame (HDR) ----------------
+const compositeFrag = /* glsl */`
+precision highp float;
+varying vec2 vUv;
+uniform sampler2D tScene;
+uniform sampler2D tDepth;
+uniform sampler2D tShadow;
+uniform sampler2D tShadowD;
+uniform mat4 uShadowMatD;
+uniform vec2 uShadowTexelD;
+uniform vec2 uRes;
+uniform float uTime;
+uniform float uNear;
+uniform float uFar;
+uniform mat4 uInvProj;
+uniform mat4 uInvView;
+uniform mat4 uShadowMat;
+uniform vec2 uShadowTexel;
+uniform vec3 uCamPos;
+uniform vec3 uSun;
+uniform vec3 uSunCol;
+uniform vec3 uSkyTop;
+uniform vec3 uSkyHor;
+uniform float uDom; uniform vec3 uDomC; uniform float uDomR; uniform float uDomFlash; uniform float uDomT;
+uniform vec4 uLit[24];
+uniform vec3 uShd[24];
+uniform vec3 uGlow[24];
+${NOISE}
 float linDepth(float z) { float zn = z * 2.0 - 1.0; return 2.0 * uNear * uFar / (uFar + uNear - zn * (uFar - uNear)); }
-vec3 inkColor(float id) {
-  int i = int(id + 0.5);
-  if (i <= 0) return uInks[0]; if (i == 1) return uInks[1]; if (i == 2) return uInks[2];
-  if (i == 3) return uInks[3]; if (i == 4) return uInks[4]; return uInks[5];
+int idOf(float g) { return int(clamp(floor(g + 0.5), 0.0, 23.0)); }
+vec3 octDecode(vec2 e) {
+  vec3 n = vec3(e, 1.0 - abs(e.x) - abs(e.y));
+  if (n.z < 0.0) n.xy = (1.0 - abs(n.yx)) * vec2(n.x >= 0.0 ? 1.0 : -1.0, n.y >= 0.0 ? 1.0 : -1.0);
+  return normalize(n);
 }
-float stripes(vec2 p, vec2 dir, float spacing, float width) {
-  float t = dot(p, vec2(-dir.y, dir.x));
-  float f = abs(fract(t / spacing) - 0.5) * spacing;
-  float soft = width * 0.6;
-  return 1.0 - smoothstep(width * 0.5 - soft, width * 0.5 + soft, f);
+vec3 worldAt(vec2 uv, float z) {
+  vec4 clip = vec4(uv * 2.0 - 1.0, z * 2.0 - 1.0, 1.0);
+  vec4 v = uInvProj * clip; v /= v.w; return (uInvView * vec4(v.xyz, 1.0)).xyz;
+}
+// The level's shadows come from a cached static map (redrawn only when the world changes); moving
+// things cast into a small dynamic map that follows the camera. A point is lit only if both agree.
+float shadowTap(sampler2D tex, mat4 m, vec2 texel, vec3 wp) {
+  vec4 lp = m * vec4(wp, 1.0); vec3 c = lp.xyz / lp.w * 0.5 + 0.5;
+  if (c.x < 0.0 || c.x > 1.0 || c.y < 0.0 || c.y > 1.0 || c.z > 1.0) return 1.0;
+  float bias = 0.0009, s = 0.0;
+  for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) s += step(c.z - bias, texture2D(tex, c.xy + vec2(float(x), float(y)) * texel * 1.2).x);
+  return s / 9.0;
+}
+float shadowAt(vec3 wp) { return min(shadowTap(tShadow, uShadowMat, uShadowTexel, wp), shadowTap(tShadowD, uShadowMatD, uShadowTexelD, wp)); }
+float shadowAtOld(vec3 wp) {
+  vec4 lp = uShadowMat * vec4(wp, 1.0); vec3 c = lp.xyz / lp.w * 0.5 + 0.5;
+  if (c.x < 0.0 || c.x > 1.0 || c.y < 0.0 || c.y > 1.0 || c.z > 1.0) return 1.0;
+  float bias = 0.0009, s = 0.0;
+  for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) s += step(c.z - bias, texture2D(tShadow, c.xy + vec2(float(x), float(y)) * uShadowTexel * 1.2).x);
+  return s / 9.0;
+}
+// comic halftone: v = 1 is fully lit, v = 0 fully dark, in between a screen of dots
+float halftone(vec2 p, float v, float cell) {
+  if (v >= 0.985) return 1.0;
+  if (v <= 0.015) return 0.0;
+  vec2 q = mat2(0.7071, -0.7071, 0.7071, 0.7071) * p / cell;
+  float r = length(fract(q) - 0.5);
+  float rad = sqrt(clamp(1.0 - v, 0.0, 1.0)) * 0.76;
+  return smoothstep(rad - 0.07, rad + 0.07, r);
+}
+vec3 skyBase(vec3 dir) {
+  float y = dir.y;
+  vec3 c = mix(uSkyHor, uSkyTop, pow(clamp(y, 0.0, 1.0), 0.6));
+  c = mix(c, uSkyHor * vec3(0.92, 0.95, 1.0), smoothstep(0.0, -0.25, y));
+  float sd = max(dot(dir, uSun), 0.0);
+  c += uSunCol * (pow(sd, 6.0) * 0.22 + pow(sd, 48.0) * 0.35);           // the warm glow round the sun
+  c += vec3(1.0, 0.75, 0.5) * pow(1.0 - abs(y), 10.0) * 0.08;              // a warm band on the horizon
+  return c;
+}
+// sky with a sun disc and drifting two-tone clouds; a = how much sun gets through (for god rays)
+vec4 sky(vec3 dir) {
+  vec3 c = skyBase(dir);
+  float sd = dot(dir, uSun);
+  float disc = smoothstep(0.99935, 0.99965, sd);
+  c = mix(c, vec3(3.2, 2.9, 2.4), disc);
+  float through = 1.0;
+  if (dir.y > 0.0) {
+    vec2 p = dir.xz / (dir.y + 0.12) * 1.6 + vec2(uTime * 0.012, uTime * 0.005);
+    float n = fbm(p * 0.9);
+    float cov = smoothstep(0.52, 0.56, n) * smoothstep(0.02, 0.22, dir.y);
+    float lit = smoothstep(0.02, 0.06, n - fbm(p * 0.9 + uSun.xz * 0.08));  // self-shadowed underside
+    vec3 cc = mix(vec3(0.72, 0.76, 0.93), vec3(1.05, 1.03, 1.0), lit);
+    cc += uSunCol * pow(max(sd, 0.0), 12.0) * 0.6 * (1.0 - smoothstep(0.56, 0.66, n));  // silver lining near the sun
+    c = mix(c, cc, cov);
+    through = 1.0 - cov;
+  }
+  float rays = pow(max(sd, 0.0), 10.0) * through + disc * 2.0;
+  return vec4(c, rays);
+}
+// ---------------- the domain ----------------
+float hash3(vec3 p) { p = fract(p * 0.3183099 + 0.1); p *= 17.0; return fract(p.x * p.y * p.z * (p.x + p.y + p.z)); }
+float hexEdge(vec2 uv) {
+  vec2 r = vec2(1.0, 1.7320508), h = r * 0.5; vec2 a = mod(uv, r) - h, b = mod(uv - h, r) - h; vec2 g = dot(a, a) < dot(b, b) ? a : b;
+  g = abs(g); return 0.5 - max(dot(g, normalize(r)), g.x);
+}
+// The sky inside a domain: deep space, a nebula wheeling round the zenith, twinkling stars, a black
+// eclipse with a blazing corona and rays, and golden sigil rings turning overhead. a = corona (god rays).
+vec4 domainSky(vec3 dir) {
+  float el = asin(clamp(dir.y, -1.0, 1.0)), az = atan(dir.z, dir.x);
+  vec3 c = mix(vec3(0.015, 0.01, 0.04), vec3(0.09, 0.03, 0.17), pow(max(dir.y, 0.0), 0.5));
+  vec2 np = vec2(az * 1.4 + uDomT * 0.025 + el * 1.8, el * 2.6);
+  float neb = fbm(np * 1.8), neb2 = fbm(np * 3.6 + 5.0);
+  c += vec3(0.38, 0.07, 0.6) * smoothstep(0.42, 0.85, neb) * 1.3 + vec3(0.08, 0.35, 0.6) * smoothstep(0.58, 0.95, neb2) * 0.9;
+  c += vec3(1.6, 0.7, 2.2) * (smoothstep(0.56, 0.6, neb) - smoothstep(0.6, 0.65, neb)) * 0.7;          // bright filaments
+  vec3 sd = dir * 170.0; float h = hash3(floor(sd)); vec3 f = fract(sd) - 0.5;
+  c += vec3(1.6, 1.5, 2.0) * step(0.982, h) * smoothstep(0.28, 0.0, length(f)) * (0.55 + 0.45 * sin(uDomT * 3.0 + h * 50.0)) * 2.2;
+  vec3 E = normalize(vec3(uSun.x * 0.4, 0.78, uSun.z * 0.4 - 0.4)); float ed = dot(dir, E); float ang = acos(clamp(ed, -1.0, 1.0));
+  vec3 T1 = normalize(cross(E, vec3(0.0, 1.0, 0.001))), T2 = cross(E, T1); float ra = atan(dot(dir, T2), dot(dir, T1));
+  float corona = exp(-pow((ang - 0.13) / 0.012, 2.0)), glow = exp(-ang * 7.0);
+  float rays = pow(abs(sin(ra * 11.0 + uDomT * 0.25)), 30.0) * smoothstep(0.55, 0.14, ang) * step(0.13, ang);
+  c += vec3(3.2, 2.3, 1.2) * corona * 2.0 + vec3(1.3, 0.6, 1.8) * glow * 0.9 + vec3(2.4, 1.6, 0.9) * rays * 0.9;
+  c = mix(c, vec3(0.0), smoothstep(0.128, 0.122, ang));                                                  // the black disc
+  // golden rings of glyphs wheeling overhead
+  float gl = 0.0;
+  for (int k = 0; k < 3; k++) { float er = k == 0 ? 0.62 : k == 1 ? 0.9 : 1.2; float sp = k == 1 ? -0.05 : 0.04;
+    gl = max(gl, 1.0 - smoothstep(0.002, 0.006, abs(el - er)));
+    gl = max(gl, step(0.9, abs(sin((az + uDomT * sp) * (k == 0 ? 48.0 : 30.0)))) * (1.0 - smoothstep(0.012, 0.03, abs(el - er - 0.025)))); }
+  c += vec3(2.2, 1.5, 0.5) * gl * 0.8;
+  c += vec3(0.7, 0.6, 1.2) * uDomFlash * 0.6;
+  return vec4(c, corona * 1.5 + rays * 0.5 + glow * 0.3);
+}
+// the dome seen from inside or out: a shimmering hexagonal lattice with waves running up it
+vec3 domainShell(vec3 rd, float maxT) {
+  if (uDom <= 0.0 || uDomR < 0.5) return vec3(0.0);
+  vec3 oc = uCamPos - uDomC; float b = dot(oc, rd); float cc = dot(oc, oc) - uDomR * uDomR; float disc = b * b - cc;
+  if (disc <= 0.0) return vec3(0.0);
+  float sq = sqrt(disc); float t0 = -b - sq, t1 = -b + sq; float t = t0 > 0.0 ? t0 : t1;
+  if (t <= 0.0 || t > maxT) return vec3(0.0);
+  vec3 p = uCamPos + rd * t; vec3 n = normalize(p - uDomC); if (p.y < uDomC.y - 1.0) return vec3(0.0);
+  float az = atan(n.z, n.x), el = asin(clamp(n.y, -1.0, 1.0));
+  float e = hexEdge(vec2(az * 9.0, el * 11.0));
+  float line = 1.0 - smoothstep(0.015, 0.06, e);
+  float fres = pow(1.0 - abs(dot(rd, n)), 2.5);
+  float wave = pow(0.5 + 0.5 * sin(el * 10.0 - uDomT * 2.4), 6.0);
+  return (vec3(0.8, 0.4, 1.5) * line * (0.1 + fres * 0.45 + wave * 0.55) + vec3(0.3, 0.1, 0.5) * fres * 0.2 + vec3(1.0, 0.8, 1.7) * uDomFlash * line * 0.6) * uDom;
 }
 void main() {
-  vec2 px = 1.0 / uRes;
-  float sc = uRes.y / 900.0;
-  vec2 nuv = vUv * vec2(uAspect, 1.0);
-  vec2 wob = vec2(vnoise(nuv * 6.0 + 11.3), vnoise(nuv * 6.0 + 37.0)) - 0.5;
-  vec2 suv = vUv + wob * 2.0 * sc * px;
-  vec4 s = texture2D(tScene, suv);
-  float z = texture2D(tDepth, suv).x;
-  float d = linDepth(z);
-  float o = 1.15 * sc;
-  vec2 ox = vec2(o, 0.0) * px, oy = vec2(0.0, o) * px;
-  float zl = texture2D(tDepth, suv - ox).x, zr = texture2D(tDepth, suv + ox).x;
-  float zu = texture2D(tDepth, suv + oy).x, zd = texture2D(tDepth, suv - oy).x;
-  vec4 sl = texture2D(tScene, suv - ox), sr = texture2D(tScene, suv + ox);
-  vec4 su = texture2D(tScene, suv + oy), sd = texture2D(tScene, suv - oy);
-  // Edge test in inverse depth (1/d). For ANY plane - including ones seen at a
-  // grazing angle, like the floor - 1/d is affine across the screen, so its second
-  // difference is zero there and only real silhouettes register. Comparing it against
-  // 1/d itself makes the test scale invariant, so distant outlines stay as crisp as near ones.
-  float iw = 1.0 / d;
-  float lap = abs(1.0 / linDepth(zl) + 1.0 / linDepth(zr) - 2.0 * iw)
-            + abs(1.0 / linDepth(zu) + 1.0 / linDepth(zd) - 2.0 * iw);
-  float edge = smoothstep(0.07, 0.30, lap / (iw + 1e-7));
-  float nEdge = length(sl.ba - sr.ba) + length(su.ba - sd.ba);
-  edge = max(edge, smoothstep(0.42, 0.85, nEdge));
-  // ink colour of the front-most sample around the edge
-  float zmin = z; float inkId = s.g;
-  if (zl < zmin) { zmin = zl; inkId = sl.g; }
-  if (zr < zmin) { zmin = zr; inkId = sr.g; }
-  if (zu < zmin) { zmin = zu; inkId = su.g; }
-  if (zd < zmin) { zmin = zd; inkId = sd.g; }
-  float dFront = linDepth(zmin);
-  bool sky = z >= 0.99999;
-
-  // Hatching is anchored to the surface itself, not to the screen. The fragment's world position
-  // is rebuilt from depth and the strokes are laid out in world units on whichever pair of axes
-  // faces away from the surface normal, so the pattern stays put on a wall as you move past it.
-  // Line spacing steps in powers of two with distance, which keeps the on-screen density roughly
-  // constant instead of collapsing into moire on far geometry.
-  float shade = s.r;
-  float hatch = 0.0;
-  if (!sky) {
-    if (shade < 0.0) hatch = 1.0;
-    else {
-      vec2 hp; float sp, w;
-      if (d < 2.0) {
-        // the held weapon rides with the camera, so for it the screen is the stable frame
-        hp = gl_FragCoord.xy + wob * 5.0 * sc;
-        sp = 8.5 * sc; w = 1.5 * sc;
-      } else {
-        vec4 clip = vec4(vUv * 2.0 - 1.0, z * 2.0 - 1.0, 1.0);
-        vec4 vpos = uInvProj * clip; vpos /= vpos.w;
-        vec3 wpos = (uInvView * vec4(vpos.xyz, 1.0)).xyz;
-        vec2 nxy = s.ba;
-        vec3 nView = vec3(nxy, sqrt(max(0.0, 1.0 - dot(nxy, nxy))));
-        vec3 wn = normalize(mat3(uInvView) * nView);
-        vec3 an = abs(wn);
-        // project onto the plane the surface most faces, so strokes lie flat along it
-        hp = an.y > max(an.x, an.z) ? wpos.xz : (an.x > an.z ? wpos.zy : wpos.xy);
-        // pick the world spacing whose projected width is about nine pixels, quantised to powers
-        // of two so the pattern only changes density in steps and never crawls as you walk
-        float lod = exp2(floor(log2(max(1e-4, (0.0165 * d) / 0.16))));
-        sp = 0.16 * lod; w = sp * 0.17;
-        hp += (vnoise(hp * (2.5 / sp)) - 0.5) * sp * 0.4; // hand-drawn waver, fixed to the surface
-      }
-      const vec2 d1 = vec2(0.7071, 0.7071);
-      const vec2 d2 = vec2(-0.7071, 0.7071);
-      const vec2 d3 = vec2(0.2588, 0.9659);
-      float h1 = stripes(hp, d1, sp, w);
-      float h2 = stripes(hp, d2, sp * 1.15, w);
-      float h3 = stripes(hp, d3, sp * 0.7, w);
-      hatch = h1 * smoothstep(0.64, 0.5, shade);
-      hatch = max(hatch, h2 * smoothstep(0.42, 0.32, shade));
-      hatch = max(hatch, h3 * smoothstep(0.24, 0.14, shade));
-      hatch = max(hatch, smoothstep(0.12, 0.0, shade) * 0.9);
-    }
+  vec2 px = 1.0 / uRes; float sc = uRes.y / 900.0;
+  vec4 s = texture2D(tScene, vUv);
+  float z = texture2D(tDepth, vUv).x;
+  vec3 farP = worldAt(vUv, 1.0); vec3 dir = normalize(farP - uCamPos);
+  if (z >= 0.99999) {
+    vec4 sk = sky(dir);
+    if (uDom > 0.0 && length(uCamPos - uDomC) < uDomR) sk = mix(sk, domainSky(dir), uDom);
+    sk.rgb += domainShell(dir, 1e6);
+    gl_FragColor = sk; return;
   }
-  float fade = mix(1.0, 0.28, smoothstep(14.0, 110.0, d));
-  float fadeE = mix(1.0, 0.45, smoothstep(30.0, 220.0, dFront));
+  float d = linDepth(z);
+  vec3 wp = worldAt(vUv, z);
+  int id = idOf(s.g);
+  vec3 nV = octDecode(s.ba);
+  vec3 wn = normalize(mat3(uInvView) * nV);
+  vec3 col; float lightK = 1.0, rimK = 0.0;
+  if (s.r < -0.5) col = uGlow[id];
+  else {
+    vec4 L = uLit[id]; vec3 lit = L.rgb, shd = uShd[id];
+    bool isView = s.r > 1.5;
+    if (!isView) {
+      // Surface detail, all fixed to the world. Each material gets a few layers at different sizes:
+      // the big ones carry it from afar, the small ones fade in as you come close, so there is always
+      // something at the scale you are looking at, whether across the yard or nose to the wall.
+      vec3 an = abs(wn); bool isFlat = an.y > max(an.x, an.z);
+      vec2 uv = isFlat ? wp.xz : (an.x > an.z ? wp.zy : wp.xy);
+      float nearA = 1.0 - smoothstep(10.0, 30.0, d), nearB = 1.0 - smoothstep(3.0, 10.0, d), nearC = 1.0 - smoothstep(0.8, 3.5, d);
+      float var1 = vnoise(wp.xz * 0.08 + wp.y * 0.05), var2 = vnoise(wp.xz * 0.45 + wp.y * 0.4 + 7.0);
+      float vamt = (id == 4 || id == 14) ? 0.22 : 0.09;
+      vec3 tint = vec3(1.0) + (var1 - 0.5) * vamt * 2.0 + (var2 - 0.5) * vamt;
+      if (id == 4) lit = mix(lit, vec3(0.72, 0.84, 0.36), smoothstep(0.55, 0.8, var1) * 0.6);   // sunny meadow patches
+      float det = 0.0;
+      if (id == 4) {
+        // grass: blade strokes leaning two ways, then finer ones underfoot
+        vec2 r1 = mat2(0.94, 0.34, -0.34, 0.94) * uv, r2 = mat2(0.8, -0.6, 0.6, 0.8) * uv;
+        det += (vnoise(r1 * vec2(2.2, 9.0)) - 0.5) * 0.20 * nearA;
+        det += (vnoise(r2 * vec2(6.0, 26.0) + 3.1) - 0.5) * 0.20 * nearB;
+        det += (vnoise(r1 * vec2(16.0, 70.0) + 9.7) - 0.5) * 0.16 * nearC;
+        det += smoothstep(0.62, 0.8, vnoise(uv * 1.3 + 4.0)) * -0.10 * nearA;              // darker clumps
+      } else if (id == 0) {
+        // stone: mottling, chisel speckle and grit
+        det += (vnoise(uv * 2.5) - 0.5) * 0.12 * nearA;
+        det += (vnoise(uv * 8.0 + 5.3) - 0.5) * 0.10 * nearB;
+        det += (vnoise(uv * 28.0 + 1.7) - 0.5) * 0.08 * nearC;
+        det -= smoothstep(0.78, 0.86, vnoise(uv * 5.0 + 11.0)) * 0.10 * nearB;             // small pits and chips
+      } else if (id == 3 || id == 9) {
+        // wood and leather: long grain streaks, finer as you come in
+        float k = isFlat ? uv.x : uv.y, along = isFlat ? uv.y : uv.x;
+        det += (vnoise(vec2(along * 1.2, k * 22.0)) - 0.5) * 0.16 * nearA;
+        det += (vnoise(vec2(along * 4.0, k * 70.0) + 2.0) - 0.5) * 0.12 * nearB;
+        det -= smoothstep(0.82, 0.9, vnoise(vec2(along * 0.9, k * 3.0) + 6.0)) * 0.14 * nearB;   // knots
+      } else if (id == 15) {
+        // foliage: dappled leaf clusters
+        det += (vnoise(wp.xz * 1.6 + wp.y * 1.6) - 0.5) * 0.24 * nearA + (vnoise(wp.xy * 5.0 + wp.z * 3.0) - 0.5) * 0.14 * nearB;
+      } else if (id != 14 && id != 6 && id != 11 && id != 12 && id != 13 && id < 16) {
+        // everything else that stays put (roofs, cloth, iron, water): a gentle painted texture
+        det += (vnoise(uv * 3.0) - 0.5) * 0.08 * nearA + (vnoise(uv * 10.0 + 4.4) - 0.5) * 0.06 * nearB;
+      }
+      tint *= 1.0 + det;
+      lit *= tint; shd *= mix(vec3(1.0), tint, 0.9);
+      // stone blocks and wooden planks; the joints thin out with distance before they could shimmer
+      if (id == 0 || id == 3) {
+        float fadeP = 1.0 - smoothstep(14.0, 48.0, d), line = 0.0, cellTint = 0.0;
+        if (id == 0) {
+          vec2 bs = isFlat ? vec2(1.3, 1.3) : vec2(1.5, 0.72);
+          float row = floor(uv.y / bs.y); float off = mod(row, 2.0) * 0.5;
+          vec2 cellId = vec2(floor(uv.x / bs.x + off), row); vec2 f = fract(vec2(uv.x / bs.x + off, uv.y / bs.y));
+          vec2 e = min(f, 1.0 - f) * bs; float w = 0.035 + d * 0.0012;
+          line = 1.0 - smoothstep(w * 0.5, w, min(e.x, e.y));
+          // the edges of each block are worn a little darker than its face
+          line = max(line, (1.0 - smoothstep(w, w * 4.0, min(e.x, e.y))) * 0.25 * nearB);
+          cellTint = hash21(cellId) - 0.5;
+        } else {
+          float pw = 0.32; float k = isFlat ? uv.x : uv.y; float pid = floor(k / pw); float f = fract(k / pw);
+          float e = min(f, 1.0 - f) * pw; float w = 0.02 + d * 0.001;
+          line = 1.0 - smoothstep(w * 0.5, w, e);
+          cellTint = hash21(vec2(pid, 3.0)) - 0.5;
+        }
+        float m = 1.0 + cellTint * 0.12 * fadeP; lit *= m; shd *= m;
+        lit *= 1.0 - line * 0.32 * fadeP; shd *= 1.0 - line * 0.25 * fadeP;
+      }
+    }
+    float ndl = dot(wn, uSun);
+    float sh = ndl > -0.1 ? shadowAt(wp + wn * (0.06 + d * 0.0015)) : 0.0;
+    float v = min(smoothstep(0.0, 0.28, ndl), sh);
+    float cell = 5.0 * sc;
+    float light = (ndl > 0.0 ? 1.0 : 0.0) * halftone(gl_FragCoord.xy, v, cell);
+    if (sh < 0.02 || ndl <= 0.0) light = 0.0;
+    lightK = light;
+    vec3 base = mix(shd, lit * uSunCol, light);
+    // sky fill: faces turned up pick up a little blue in shadow, faces turned down a warm bounce
+    base += (1.0 - light) * (uSkyTop * 0.07 * max(wn.y, 0.0) + vec3(0.06, 0.05, 0.02) * max(-wn.y, 0.0));
+    // rim: a hard bright edge, brightest when you look toward the sun
+    float fres = 1.0 - clamp(nV.z, 0.0, 1.0);
+    float rim = smoothstep(0.62, 0.68, fres) * (0.25 + 0.75 * pow(max(dot(dir, uSun), 0.0), 2.0)); rimK = smoothstep(0.55, 0.62, fres);
+    base += uSunCol * lit * rim * 0.45 * (0.4 + 0.6 * sh);
+    // toon specular for metal and water
+    if (L.a > 0.0) {
+      vec3 h = normalize(uSun - dir); float nh = dot(wn, h);
+      float sp = smoothstep(0.955, 0.965, nh) * light; base += vec3(1.0, 0.97, 0.9) * sp * L.a * 0.9;
+      // blood and gore are wet: a wider glint in the light, and a dull sheen that shows even in shadow
+      if (id == 16 || id == 19) { base += vec3(1.0, 0.85, 0.85) * smoothstep(0.9, 0.93, nh) * light * 0.35; base += vec3(0.5, 0.25, 0.3) * smoothstep(0.82, 0.86, dot(wn, normalize(vec3(0.0, 1.0, 0.0) - dir))) * 0.18; }
+    }
+    col = base;
+  }
+  // ---- inside a domain the world is redrawn in ink: paper-white light, ink-black shadow, violet rims;
+  // fire, magic and blood keep their colour; a golden sigil covers the ground ----
+  float domIn = 0.0;
+  if (uDom > 0.0) {
+    float dd = length(wp - uDomC); domIn = (1.0 - smoothstep(uDomR - 1.5, uDomR, dd)) * uDom;
+    if (domIn > 0.0) {
+      bool keep = s.r < -0.5 || id == 16 || id == 17 || id == 19;
+      if (!keep) {
+        vec3 mono = mix(vec3(0.04, 0.03, 0.09), vec3(0.8, 0.77, 0.71), lightK);     // kept under the bloom threshold
+        mono *= mix(vec3(1.0), uLit[id].rgb * 1.15 + 0.1, 0.16);
+        mono += vec3(0.55, 0.25, 1.0) * rimK * 0.9 * (1.0 - smoothstep(0.45, 0.8, abs(wn.y)));   // rims outline upright shapes, not floors seen edge-on
+        mono = min(mono, vec3(0.95));
+        col = mix(col, mono, domIn);
+      } else col = mix(col, col * 1.25, domIn);
+      if (wn.y > 0.7 && wp.y < uDomC.y + 3.0) {
+        vec2 q = (wp - uDomC).xz; float r = length(q) / max(uDomR, 1.0); float a = atan(q.y, q.x);
+        float lw = 0.003 + d * 0.00005, lines = 0.0;
+        for (int k = 0; k < 5; k++) { float rr = k == 0 ? 0.12 : k == 1 ? 0.28 : k == 2 ? 0.52 : k == 3 ? 0.78 : 0.965; lines = max(lines, 1.0 - smoothstep(lw, lw * 2.5, abs(r - rr))); }
+        float rot = uDomT * 0.08;
+        float ticks = step(0.86, abs(sin((a + rot) * 36.0))) * step(0.79, r) * step(r, 0.95);
+        float ticks2 = step(0.93, abs(sin((a - rot * 1.7) * 18.0))) * step(0.53, r) * step(r, 0.77);
+        float hexg = 0.0; for (int k = 0; k < 2; k++) { float off = float(k) * 1.0472 + rot * 2.0; float pr = 0.27 * 0.5 / cos(mod(a + off, 2.0944) - 1.0472); hexg = max(hexg, 1.0 - smoothstep(lw, lw * 2.5, abs(r - pr))); }
+        col += vec3(2.2, 1.55, 0.55) * max(max(lines, hexg), max(ticks, ticks2) * 0.8) * domIn;
+      }
+      col += vec3(0.5, 0.4, 0.9) * uDomFlash * domIn * 0.15;
+    }
+    float bd = abs(length(wp - uDomC) - uDomR); col += vec3(2.2, 1.3, 3.0) * (1.0 - smoothstep(0.0, 0.6, bd)) * uDom;
+  }
+  // aerial perspective: distant things fade into the sky colour of their direction
+  float fog = 1.0 - exp(-max(d - 18.0, 0.0) * 0.0065);
+  fog *= 1.0 - 0.6 * smoothstep(10.0, 90.0, wp.y);
+  vec3 fogC = skyBase(normalize(vec3(dir.x, max(dir.y, 0.02) * 0.4, dir.z)));
+  fog *= 1.0 - domIn * 0.75; fogC = mix(fogC, vec3(0.12, 0.06, 0.2), domIn);
+  col = mix(col, fogC, clamp(fog, 0.0, 0.92));
 
-  // paper with grain, ruled lines and a red margin
-  vec2 pp = gl_FragCoord.xy;
-  float grain = vnoise(pp * 0.8) * 0.6 + vnoise(pp * 0.17) * 0.4;
-  vec3 paper = uPaper * (0.95 + 0.06 * grain);
-  float ls = uLineSpacing;
-  float ly = mod(pp.y + ls * 0.5, ls);
-  float rule = 1.0 - smoothstep(0.5 * sc, 1.7 * sc, abs(ly - ls * 0.5));
-  paper = mix(paper, vec3(0.58, 0.70, 0.92), rule * 0.5);
-  float margin = 1.0 - smoothstep(0.9 * sc, 2.3 * sc, abs(pp.x - uRes.x * 0.07));
-  paper = mix(paper, vec3(0.92, 0.48, 0.55), margin * 0.55);
+  // outlines: silhouettes from inverse-depth curvature (scale invariant), creases from normals.
+  // Switched off (OUTLINES = false); set it true to bring the ink lines back.
+  const bool OUTLINES = false;
+  if (OUTLINES) {
+  float o = 1.45 * sc;
+  vec2 ox = vec2(o, 0.0) * px, oy = vec2(0.0, o) * px;
+  float zl = texture2D(tDepth, vUv - ox).x, zr = texture2D(tDepth, vUv + ox).x;
+  float zu = texture2D(tDepth, vUv + oy).x, zd = texture2D(tDepth, vUv - oy).x;
+  vec4 sl = texture2D(tScene, vUv - ox), sr = texture2D(tScene, vUv + ox);
+  vec4 su = texture2D(tScene, vUv + oy), sd2 = texture2D(tScene, vUv - oy);
+  float iw = 1.0 / d;
+  float lap = abs(1.0 / linDepth(zl) + 1.0 / linDepth(zr) - 2.0 * iw) + abs(1.0 / linDepth(zu) + 1.0 / linDepth(zd) - 2.0 * iw);
+  float edge = smoothstep(0.06, 0.24, lap / (iw + 1e-7));
+  edge = max(edge, smoothstep(0.45, 0.8, length(sl.ba - sr.ba) + length(su.ba - sd2.ba)));
+  // colour and kind of the front-most sample decide the line
+  float zmin = z; vec4 fs = s;
+  if (zl < zmin) { zmin = zl; fs = sl; } if (zr < zmin) { zmin = zr; fs = sr; }
+  if (zu < zmin) { zmin = zu; fs = su; } if (zd < zmin) { zmin = zd; fs = sd2; }
+  int fid = idOf(fs.g);
+  if (fs.r < -0.5 || fid == 14 || s.r < -0.5) edge = 0.0;      // no ink round glowing things or grass
+  float dF = zmin >= 0.99999 ? d : linDepth(zmin);
+  vec3 lineC = mix(vec3(0.06, 0.05, 0.10), uShd[fid] * 0.32, 0.55);
+  float lineFade = 1.0 - smoothstep(40.0, 260.0, dF);
+  col = mix(col, lineC, edge * lineFade * 0.92);
+  }
+  col += domainShell(dir, length(wp - uCamPos));
+  gl_FragColor = vec4(col, 0.0);
+}`;
 
-  vec3 col = paper;
-  col = mix(col, inkColor(s.g), hatch * 0.72 * fade);
-  float ew = 0.75 + 0.35 * vnoise(pp * 0.35);
-  col = mix(col, inkColor(inkId) * 0.92, clamp(edge * ew, 0.0, 1.0) * fadeE);
-
-  // hurt: red scribble vignette; low hp: pulsing
-  vec2 vc = (vUv - 0.5) * vec2(uAspect, 1.0);
-  float vig = smoothstep(0.32, 0.9, length(vc));
-  float scr = 0.55 + 0.45 * stripes(pp + wob * 8.0, normalize(vec2(1.0, 0.8)), 7.0 * sc, 2.2 * sc);
+// ---------------- bloom: bright pass + separable blur ----------------
+const brightFrag = /* glsl */`
+precision highp float; varying vec2 vUv; uniform sampler2D tSrc; uniform vec2 uTexel;
+vec3 pick(vec2 uv) { vec3 c = texture2D(tSrc, uv).rgb; float m = max(c.r, max(c.g, c.b)); return c * smoothstep(0.82, 1.35, m); }
+void main() {
+  vec3 c = pick(vUv + uTexel * vec2(-1.0, -1.0)) + pick(vUv + uTexel * vec2(1.0, -1.0)) + pick(vUv + uTexel * vec2(-1.0, 1.0)) + pick(vUv + uTexel * vec2(1.0, 1.0));
+  gl_FragColor = vec4(c * 0.25, 1.0);
+}`;
+const blurFrag = /* glsl */`
+precision highp float; varying vec2 vUv; uniform sampler2D tSrc; uniform vec2 uDir;
+void main() {
+  vec3 c = texture2D(tSrc, vUv).rgb * 0.2270;
+  c += (texture2D(tSrc, vUv + uDir * 1.3846).rgb + texture2D(tSrc, vUv - uDir * 1.3846).rgb) * 0.3162;
+  c += (texture2D(tSrc, vUv + uDir * 3.2308).rgb + texture2D(tSrc, vUv - uDir * 3.2308).rgb) * 0.0703;
+  gl_FragColor = vec4(c, 1.0);
+}`;
+const copyFrag = /* glsl */`precision highp float; varying vec2 vUv; uniform sampler2D tSrc; void main() { gl_FragColor = vec4(texture2D(tSrc, vUv).rgb, 1.0); }`;
+// ---------------- god rays: march the sunlit-sky mask toward the sun ----------------
+const raysFrag = /* glsl */`
+precision highp float; varying vec2 vUv; uniform sampler2D tSrc; uniform vec2 uSunUv; uniform float uOn;
+void main() {
+  if (uOn <= 0.0) { gl_FragColor = vec4(0.0); return; }
+  vec2 delta = (vUv - uSunUv) / 56.0 * 0.92; vec2 uv = vUv; float sum = 0.0, decay = 1.0;
+  for (int i = 0; i < 56; i++) { uv -= delta; sum += texture2D(tSrc, clamp(uv, 0.001, 0.999)).a * decay; decay *= 0.965; }
+  gl_FragColor = vec4(vec3(sum / 56.0 * uOn), 1.0);
+}`;
+// ---------------- sun visibility for the flare: a 1x1 average of depth samples ----------------
+const visFrag = /* glsl */`
+precision highp float; uniform sampler2D tDepth; uniform vec2 uSunUv; uniform float uAspect;
+void main() {
+  float s = 0.0;
+  for (int y = 0; y < 7; y++) for (int x = 0; x < 7; x++) {
+    vec2 o = (vec2(float(x), float(y)) / 6.0 - 0.5) * vec2(0.022 / uAspect, 0.022);
+    vec2 uv = uSunUv + o;
+    float inside = step(0.0, uv.x) * step(uv.x, 1.0) * step(0.0, uv.y) * step(uv.y, 1.0);
+    s += inside * step(0.99999, texture2D(tDepth, uv).x);
+  }
+  gl_FragColor = vec4(s / 49.0, 0.0, 0.0, 1.0);
+}`;
+// ---------------- final ----------------
+const finalFrag = /* glsl */`
+precision highp float;
+varying vec2 vUv;
+uniform sampler2D tColor;
+uniform sampler2D tBloom1;
+uniform sampler2D tBloom2;
+uniform sampler2D tRays;
+uniform sampler2D tVis;
+uniform vec2 uSunUv;
+uniform float uSunOn;
+uniform float uAspect;
+uniform float uTime;
+uniform float uHurt;
+uniform float uFlash;
+uniform float uSlow;
+uniform float uLowHp;
+uniform vec3 uSunCol;
+float hash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
+vec3 ghost(vec2 uv, vec2 c, float r, vec3 tint, float soft) {
+  float d = length((uv - c) * vec2(uAspect, 1.0));
+  return tint * (smoothstep(r, r * soft, d) * 0.6 + exp(-pow((d - r * 0.92) / (r * 0.08), 2.0)) * 0.5);
+}
+vec3 flare(vec2 uv, vec2 sun, float vis) {
+  if (vis <= 0.001) return vec3(0.0);
+  vec2 toC = vec2(0.5) - sun; vec3 f = vec3(0.0);
+  f += ghost(uv, sun + toC * 0.45, 0.035, vec3(0.30, 0.55, 0.30), 0.6);
+  f += ghost(uv, sun + toC * 0.75, 0.06, vec3(0.20, 0.35, 0.60), 0.85);
+  f += ghost(uv, sun + toC * 1.1, 0.02, vec3(0.60, 0.40, 0.20), 0.5);
+  f += ghost(uv, sun + toC * 1.35, 0.09, vec3(0.35, 0.20, 0.45), 0.9);
+  f += ghost(uv, sun + toC * 1.7, 0.04, vec3(0.20, 0.50, 0.55), 0.7);
+  f += ghost(uv, sun + toC * 2.1, 0.13, vec3(0.25, 0.20, 0.12), 0.95);
+  vec2 dv = (uv - sun) * vec2(uAspect, 1.0); float r = length(dv);
+  // a soft rainbow halo, a horizontal streak and a starburst round the sun itself
+  float ring = exp(-pow((r - 0.24) / 0.018, 2.0));
+  f += vec3(0.9, 0.5, 0.3) * ring * 0.07 + vec3(0.3, 0.5, 0.9) * exp(-pow((r - 0.255) / 0.012, 2.0)) * 0.06;
+  f += uSunCol * exp(-abs(dv.y) * 160.0) * exp(-abs(dv.x) * 2.4) * 0.35;
+  float a = atan(dv.y, dv.x);
+  float star = pow(abs(sin(a * 6.0 + 0.4)), 28.0) + pow(abs(sin(a * 4.0 + 1.3)), 40.0) * 0.6;
+  f += uSunCol * star * exp(-r * 7.0) * 0.5;
+  f += uSunCol * exp(-r * 9.0) * 0.35;
+  return f * vis;
+}
+void main() {
+  vec3 col = texture2D(tColor, vUv).rgb;
+  col += texture2D(tBloom1, vUv).rgb * 0.55 + texture2D(tBloom2, vUv).rgb * 0.75;
+  col += texture2D(tRays, vUv).rgb * vec3(1.0, 0.86, 0.62) * 0.55;
+  float vis = texture2D(tVis, vec2(0.5)).r * uSunOn;
+  if (uSunOn > 0.0) col += flare(vUv, uSunUv, vis);
+  // soft highlight roll-off instead of a hard clip, keeps the toon colours saturated
+  vec3 k = max(col - 0.82, 0.0); col = min(col, 0.82) + 0.18 * (1.0 - exp(-k / 0.18));
+  // grading: a little extra saturation and a warm lift in the lights
+  float lum = dot(col, vec3(0.299, 0.587, 0.114));
+  col = mix(vec3(lum), col, 1.12);
+  col *= mix(vec3(0.97, 0.98, 1.03), vec3(1.03, 1.0, 0.95), smoothstep(0.3, 0.9, lum));
+  vec2 vc = (vUv - 0.5) * vec2(uAspect, 1.0); float vr = length(vc);
+  col *= 1.0 - 0.28 * smoothstep(0.45, 1.15, vr);
+  // hurt: red at the edges; low health pulses
   float hurt = clamp(uHurt + uLowHp * (0.35 + 0.25 * sin(uTime * 6.0)), 0.0, 1.0);
-  col = mix(col, uInks[1] * 0.9, hurt * vig * scr);
-  col = mix(col, uPaper, uFlash);
-  float lum = dot(col, vec3(0.3, 0.5, 0.2));
-  col = mix(col, vec3(lum) * vec3(0.8, 0.86, 1.0), uSlow * 0.55);
-  gl_FragColor = vec4(col, 1.0);
+  col = mix(col, vec3(0.75, 0.05, 0.08), hurt * smoothstep(0.3, 0.95, vr) * 0.85);
+  col = mix(col, vec3(1.0, 0.98, 0.92), uFlash);
+  float l2 = dot(col, vec3(0.3, 0.5, 0.2)); col = mix(col, vec3(l2) * vec3(0.8, 0.88, 1.05), uSlow * 0.55);
+  col += (hash(vUv * 913.0 + uTime) - 0.5) * 0.012;           // a hint of grain against banding
+  gl_FragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
 }`;
 
 export class InkRenderer {
@@ -225,46 +644,151 @@ export class InkRenderer {
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance', stencil: false });
     this.renderer.outputColorSpace = THREE.LinearSRGBColorSpace;
     this.renderer.autoClear = false;
-    this.pixelRatio = Math.min(window.devicePixelRatio || 1, 1.5);
+    this.pixelRatio = Math.min(window.devicePixelRatio || 1, 1.25);   // the post chain is per-pixel heavy; past this the cost outruns the gain
     this.scene = new THREE.Scene();
     this.camera = new THREE.PerspectiveCamera(80, 1, 0.08, 420);
+    this.shadowExclude = [];                    // things that should not cast (the first-person rig)
     const depthTexture = new THREE.DepthTexture(2, 2); depthTexture.format = THREE.DepthFormat; depthTexture.type = THREE.FloatType;
     this.rt = new THREE.WebGLRenderTarget(2, 2, { type: THREE.HalfFloatType, format: THREE.RGBAFormat, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter, depthTexture, depthBuffer: true, stencilBuffer: false, generateMipmaps: false });
-    this.post = new THREE.ShaderMaterial({
-      uniforms: {
-        tScene: { value: this.rt.texture }, tDepth: { value: depthTexture }, uRes: { value: new THREE.Vector2(2, 2) }, uAspect: { value: 1 },
-        uTime: { value: 0 }, uNear: { value: this.camera.near }, uFar: { value: this.camera.far }, uHurt: { value: 0 }, uFlash: { value: 0 }, uSlow: { value: 0 },
-        uLowHp: { value: 0 }, uLineSpacing: { value: 60 }, uPaper: { value: new THREE.Vector3(0.965, 0.955, 0.905) }, uInks: { value: INK_COLORS },
-        uInvProj: { value: new THREE.Matrix4() }, uInvView: { value: new THREE.Matrix4() },
-      },
-      vertexShader: postVert, fragmentShader: postFrag, depthTest: false, depthWrite: false,
+    const hdr = (w, h) => new THREE.WebGLRenderTarget(w, h, { type: THREE.HalfFloatType, format: THREE.RGBAFormat, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, depthBuffer: false, stencilBuffer: false, generateMipmaps: false });
+    this.rtColor = hdr(2, 2); this.rtB1a = hdr(2, 2); this.rtB1b = hdr(2, 2); this.rtB2a = hdr(2, 2); this.rtB2b = hdr(2, 2); this.rtRays = hdr(2, 2);
+    this.rtVis = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, format: THREE.RGBAFormat, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter, depthBuffer: false });
+    // the sun's shadow map: an orthographic view straight down the light covering the whole level
+    const SM = 2048; const sdt = new THREE.DepthTexture(SM, SM); sdt.format = THREE.DepthFormat; sdt.type = THREE.FloatType;
+    this.rtShadow = new THREE.WebGLRenderTarget(SM, SM, { minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter, depthTexture: sdt, depthBuffer: true });
+    this.shadowCam = new THREE.OrthographicCamera(-80, 80, 80, -80, 10, 560);
+    this.staticDirty = true;                    // the cached level shadow map needs redrawing
+    // the dynamic shadow map: only things that move, in a 70 m box that follows the camera
+    const DM = 1024, DR = 35; const ddt = new THREE.DepthTexture(DM, DM); ddt.format = THREE.DepthFormat; ddt.type = THREE.FloatType;
+    this.rtShadowD = new THREE.WebGLRenderTarget(DM, DM, { minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter, depthTexture: ddt, depthBuffer: true });
+    this.shadowCamD = new THREE.OrthographicCamera(-DR, DR, DR, -DR, 10, 560); this.shadowMatrixD = new THREE.Matrix4(); this._dmTexel = (2 * DR) / DM;
+    this._ddt = ddt; this._DM = DM;
+    // adaptive resolution: drops the render scale when frames run long, creeps back when there is room
+    this.quality = 1; this._ema = 1 / 60; this._slowT = 0; this._fastT = 0;
+    // depth-only, but it erases chasms too, so walls that were cut away stop casting shadows
+    this.shadowMat = new THREE.ShaderMaterial({
+      uniforms: { ...CUT_UNIFORMS() }, side: THREE.DoubleSide, colorWrite: false,
+      vertexShader: `varying vec3 vWorld; void main() { vec3 p = position;
+        #ifdef USE_INSTANCING
+          p = (instanceMatrix * vec4(p, 1.0)).xyz;
+        #endif
+        vec4 wp = modelMatrix * vec4(p, 1.0); vWorld = wp.xyz; gl_Position = projectionMatrix * viewMatrix * wp; }`,
+      fragmentShader: `${CUT_GLSL} varying vec3 vWorld; void main() { for (int i = 0; i < 3; i++) { if (uCutW[i] <= 0.0) continue; vec3 rel = vWorld - uCutO[i]; if (dot(rel, uCutF[i]) > 0.5 && abs(dot(rel, uCutN[i])) < uCutW[i]) discard; } gl_FragColor = vec4(1.0); }`,
     });
-    this.postScene = new THREE.Scene(); this.postCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
-    this.postScene.add(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), this.post));
+    this.shadowMatrix = new THREE.Matrix4();
+
+    const quad = (frag, uniforms) => { const m = new THREE.ShaderMaterial({ uniforms, vertexShader: quadVert, fragmentShader: frag, depthTest: false, depthWrite: false }); const s = new THREE.Scene(); s.add(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), m)); return { m, s }; };
+    this.postCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+    this.comp = quad(compositeFrag, {
+      tScene: { value: this.rt.texture }, tDepth: { value: depthTexture }, tShadow: { value: sdt }, tShadowD: { value: null }, uShadowMatD: { value: null }, uShadowTexelD: { value: null }, uRes: { value: new THREE.Vector2(2, 2) },
+      uTime: { value: 0 }, uNear: { value: this.camera.near }, uFar: { value: this.camera.far },
+      uInvProj: { value: new THREE.Matrix4() }, uInvView: { value: new THREE.Matrix4() }, uShadowMat: { value: this.shadowMatrix }, uShadowTexel: { value: new THREE.Vector2(1 / SM, 1 / SM) },
+      uCamPos: { value: new THREE.Vector3() }, uSun: { value: LIGHT_WORLD.clone() }, uSunCol: { value: V(1.0, 0.95, 0.84) },
+      uSkyTop: { value: V(0.22, 0.48, 0.92) }, uSkyHor: { value: V(0.74, 0.87, 0.98) },
+      uLit: { value: PAL_LIT }, uShd: { value: PAL_SHD }, uGlow: { value: PAL_GLOW },
+      uDom: { value: 0 }, uDomC: { value: new THREE.Vector3() }, uDomR: { value: 0 }, uDomFlash: { value: 0 }, uDomT: { value: 0 },
+    });
+    this.bright = quad(brightFrag, { tSrc: { value: null }, uTexel: { value: new THREE.Vector2() } });
+    this.blur = quad(blurFrag, { tSrc: { value: null }, uDir: { value: new THREE.Vector2() } });
+    this.copy = quad(copyFrag, { tSrc: { value: null } });
+    this.rays = quad(raysFrag, { tSrc: { value: this.rtColor.texture }, uSunUv: { value: new THREE.Vector2() }, uOn: { value: 0 } });
+    this.vis = quad(visFrag, { tDepth: { value: depthTexture }, uSunUv: { value: new THREE.Vector2() }, uAspect: { value: 1 } });
+    this.fin = quad(finalFrag, {
+      tColor: { value: this.rtColor.texture }, tBloom1: { value: this.rtB1a.texture }, tBloom2: { value: this.rtB2a.texture }, tRays: { value: this.rtRays.texture }, tVis: { value: this.rtVis.texture },
+      uSunUv: { value: new THREE.Vector2() }, uSunOn: { value: 0 }, uAspect: { value: 1 }, uTime: { value: 0 },
+      uHurt: { value: 0 }, uFlash: { value: 0 }, uSlow: { value: 0 }, uLowHp: { value: 0 }, uSunCol: this.comp.m.uniforms.uSunCol,
+    });
+    const cu = this.comp.m.uniforms; cu.tShadowD.value = this._ddt; cu.uShadowMatD.value = this.shadowMatrixD; cu.uShadowTexelD.value = new THREE.Vector2(1 / this._DM, 1 / this._DM);
     this._clear = new THREE.Color(1, 0, 0);
-    this._ld = new THREE.Vector3();
+    this._sp = new THREE.Vector3(); this._sv = new THREE.Vector4(); this._hid = [];
     this.resize();
     window.addEventListener('resize', () => this.resize());
   }
   resize() {
     const w = Math.max(2, window.innerWidth), h = Math.max(2, window.innerHeight);
-    this.renderer.setPixelRatio(this.pixelRatio); this.renderer.setSize(w, h, false);
-    const rw = Math.floor(w * this.pixelRatio), rh = Math.floor(h * this.pixelRatio);
-    this.rt.setSize(rw, rh);
+    const pr = this.pixelRatio * this.quality;
+    this.renderer.setPixelRatio(pr); this.renderer.setSize(w, h, false);
+    const rw = Math.floor(w * pr), rh = Math.floor(h * pr);
+    this.rt.setSize(rw, rh); this.rtColor.setSize(rw, rh);
+    const q = (n) => [Math.max(2, Math.floor(rw / n)), Math.max(2, Math.floor(rh / n))];
+    this.rtB1a.setSize(...q(4)); this.rtB1b.setSize(...q(4)); this.rtB2a.setSize(...q(10)); this.rtB2b.setSize(...q(10)); this.rtRays.setSize(...q(4));
     this.camera.aspect = w / h; this.camera.updateProjectionMatrix();
-    const u = this.post.uniforms; u.uRes.value.set(rw, rh); u.uAspect.value = w / h; u.uLineSpacing.value = rh / 13.5;
+    this.comp.m.uniforms.uRes.value.set(rw, rh); this.fin.m.uniforms.uAspect.value = w / h; this.vis.m.uniforms.uAspect.value = w / h;
+  }
+  // the domain: strength k (0..1), centre, radius, a flash that lights the dome, and its age
+  setDomain(k, c, r, flash = 0, t = 0) { const u = this.comp.m.uniforms; u.uDom.value = k; if (c) u.uDomC.value.copy(c); u.uDomR.value = r; u.uDomFlash.value = flash; u.uDomT.value = t; }
+  // the level's geometry changed (new level, destruction): redraw the cached static shadow map
+  invalidateStaticShadows() { this.staticDirty = true; }
+  // feed the real frame time; holds 60 fps by trading resolution (never below 60%)
+  autoScale(dt) {
+    this._ema += (dt - this._ema) * 0.08;
+    if (this._ema > 1 / 50) { this._slowT += dt; this._fastT = 0; } else if (this._ema < 1 / 57) { this._fastT += dt; this._slowT = 0; } else { this._slowT = 0; this._fastT = 0; }
+    if (this._slowT > 0.8 && this.quality > 0.6) { this.quality = Math.max(0.6, this.quality - 0.1); this._slowT = 0; this.resize(); }
+    else if (this._fastT > 4 && this.quality < 1) { this.quality = Math.min(1, this.quality + 0.1); this._fastT = 0; this.resize(); }
+  }
+  clearCut() { for (let i = 0; i < 3; i++) { shared.uCutW.value[i] = 0; shared.uCutMelt.value[i] = 0; } }
+  _pass(p, target) { this.renderer.setRenderTarget(target); this.renderer.render(p.s, this.postCam); }
+  _blur(src, tmp, dst) {
+    const b = this.blur.m.uniforms;
+    b.tSrc.value = src.texture; b.uDir.value.set(1 / src.width, 0); this._pass(this.blur, tmp);
+    b.tSrc.value = tmp.texture; b.uDir.value.set(0, 1 / tmp.height); this._pass(this.blur, dst);
   }
   render(time, fx = {}) {
     shared.uTime.value = time;
-    this.camera.updateMatrixWorld(); this.camera.matrixWorldInverse.copy(this.camera.matrixWorld).invert();
-    shared.uLightDir.value.copy(LIGHT_WORLD).transformDirection(this.camera.matrixWorldInverse);
-    const r = this.renderer;
-    r.setRenderTarget(this.rt); r.setClearColor(this._clear, 0); r.clear(true, true, false);
-    r.render(this.scene, this.camera);
-    r.setRenderTarget(null);
-    const u = this.post.uniforms; u.uTime.value = time; u.uNear.value = this.camera.near; u.uFar.value = this.camera.far;
-    u.uInvProj.value.copy(this.camera.projectionMatrixInverse); u.uInvView.value.copy(this.camera.matrixWorld);
-    u.uHurt.value = fx.hurt || 0; u.uFlash.value = fx.flash || 0; u.uSlow.value = fx.slow || 0; u.uLowHp.value = fx.lowHp || 0;
-    r.render(this.postScene, this.postCam);
+    const cam = this.camera, r = this.renderer;
+    cam.updateMatrixWorld(); cam.matrixWorldInverse.copy(cam.matrixWorld).invert();
+    shared.uLightDir.value.copy(LIGHT_WORLD).transformDirection(cam.matrixWorldInverse);
+    // 1. shadows. The level (flagged staticShadow) is drawn into a cached map only when it changed;
+    //    everything else that casts goes into the small dynamic map round the camera every frame.
+    //    The first-person rig and anything flagged noShadow (grass, far scenery, glows) never casts.
+    const hidden = this._hid; hidden.length = 0;
+    const hide = (o) => { if (o.visible) { o.visible = false; hidden.push(o); } };
+    for (const o of this.shadowExclude) if (o) hide(o);
+    for (const o of this.scene.children) if (o.userData.noShadow) hide(o);
+    this.scene.overrideMaterial = this.shadowMat; r.setClearColor(this._clear, 1);
+    // the cached level shadow is redrawn when the level changed, but at most ~6 times a second: while
+    // a castle is coming down it changes every frame, and a few-frame-old shadow is invisible
+    const nowS = performance.now();
+    if (this.staticDirty && nowS - (this._staticAt || 0) > 160) {
+      this.staticDirty = false; this._staticAt = nowS;
+      const sc = this.shadowCam; sc.position.copy(LIGHT_WORLD).multiplyScalar(280); sc.up.set(0, 1, 0); sc.lookAt(0, 0, 0); sc.updateMatrixWorld(); sc.matrixWorldInverse.copy(sc.matrixWorld).invert();
+      this.shadowMatrix.multiplyMatrices(sc.projectionMatrix, sc.matrixWorldInverse);
+      const mark = hidden.length; for (const o of this.scene.children) if (!o.userData.staticShadow) hide(o);
+      r.setRenderTarget(this.rtShadow); r.clear(true, true, false); r.render(this.scene, sc);
+      for (let i = hidden.length - 1; i >= mark; i--) hidden[i].visible = true; hidden.length = mark;
+    }
+    {
+      const mark = hidden.length; for (const o of this.scene.children) if (o.userData.staticShadow) hide(o);
+      // centre on the camera, snapped to whole shadow texels so the dynamic shadows do not shimmer
+      const dc = this.shadowCamD, t = this._dmTexel; dc.position.copy(LIGHT_WORLD).multiplyScalar(280); dc.up.set(0, 1, 0); dc.lookAt(0, 0, 0); dc.updateMatrixWorld();
+      this._sp.copy(cam.position).applyMatrix4(dc.matrixWorldInverse.copy(dc.matrixWorld).invert()); this._sp.x = Math.round(this._sp.x / t) * t; this._sp.y = Math.round(this._sp.y / t) * t;
+      dc.left = this._sp.x - 35; dc.right = this._sp.x + 35; dc.bottom = this._sp.y - 35; dc.top = this._sp.y + 35; dc.updateProjectionMatrix();
+      this.shadowMatrixD.multiplyMatrices(dc.projectionMatrix, dc.matrixWorldInverse);
+      r.setRenderTarget(this.rtShadowD); r.clear(true, true, false); r.render(this.scene, dc);
+      for (let i = hidden.length - 1; i >= mark; i--) hidden[i].visible = true; hidden.length = mark;
+    }
+    this.scene.overrideMaterial = null; for (const o of hidden) o.visible = true;
+    // 2. G-buffer
+    r.setRenderTarget(this.rt); r.setClearColor(this._clear, 0); r.clear(true, true, false); r.render(this.scene, cam);
+    // where the sun is on screen (behind you = off)
+    this._sp.copy(cam.position).addScaledVector(LIGHT_WORLD, 300); this._sv.set(this._sp.x, this._sp.y, this._sp.z, 1).applyMatrix4(cam.matrixWorldInverse).applyMatrix4(cam.projectionMatrix);
+    const front = this._sv.w > 0; const su = front ? (this._sv.x / this._sv.w) * 0.5 + 0.5 : -9, sv = front ? (this._sv.y / this._sv.w) * 0.5 + 0.5 : -9;
+    const onScreen = front ? Math.max(0, 1 - Math.max(Math.abs(su - 0.5), Math.abs(sv - 0.5)) * 1.4) : 0;
+    // 3. composite
+    const u = this.comp.m.uniforms; u.uTime.value = time; u.uNear.value = cam.near; u.uFar.value = cam.far;
+    u.uInvProj.value.copy(cam.projectionMatrixInverse); u.uInvView.value.copy(cam.matrixWorld); u.uCamPos.value.setFromMatrixPosition(cam.matrixWorld);
+    this._pass(this.comp, this.rtColor);
+    // 4. bloom, two levels
+    const bu = this.bright.m.uniforms; bu.tSrc.value = this.rtColor.texture; bu.uTexel.value.set(1 / this.rtColor.width, 1 / this.rtColor.height);
+    // each blur goes src -> tmp (horizontal) -> src (vertical), so no pass reads what it writes
+    this._pass(this.bright, this.rtB1a); this._blur(this.rtB1a, this.rtB1b, this.rtB1a); this._blur(this.rtB1a, this.rtB1b, this.rtB1a);
+    this.copy.m.uniforms.tSrc.value = this.rtB1a.texture; this._pass(this.copy, this.rtB2a); this._blur(this.rtB2a, this.rtB2b, this.rtB2a); this._blur(this.rtB2a, this.rtB2b, this.rtB2a);
+    // 5. god rays and the sun's visibility
+    const ru = this.rays.m.uniforms; ru.uSunUv.value.set(su, sv); ru.uOn.value = front ? Math.min(1, onScreen * 2.2) : 0; this._pass(this.rays, this.rtRays);
+    this.vis.m.uniforms.uSunUv.value.set(su, sv); this._pass(this.vis, this.rtVis);
+    // 6. final
+    const f = this.fin.m.uniforms; f.uSunUv.value.set(su, sv); f.uSunOn.value = Math.min(1, onScreen * 1.8); f.uTime.value = time;
+    f.uHurt.value = fx.hurt || 0; f.uFlash.value = fx.flash || 0; f.uSlow.value = fx.slow || 0; f.uLowHp.value = fx.lowHp || 0;
+    this._pass(this.fin, null);
   }
 }

@@ -1,6 +1,8 @@
-// Enemies: doodle humanoids (asdf-style stick figures with faces), flyers, bombers, shield bearers and a boss.
+// Enemies: a doodled medieval horde (goblin archers, berserkers, ogres, longbowmen, shield knights,
+// powder imps, wyverns) and three rotating bosses. Weapon keys are kept from the original code.
 import * as THREE from 'three';
-import { makeInkMaterial, setFill, INK } from './render.js';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { makeInkMaterial, setFill, setInk, INK } from './render.js';
 import { makeBody, SEE_THROUGH } from './physics.js';
 import { rand, randInt, clamp, damp, wrapAngle, angleLerp, choose, alignYAxis, TAU } from './util.js';
 import { audio } from './audio.js';
@@ -10,18 +12,20 @@ const _up = new THREE.Vector3(0, 1, 0), _eye = new THREE.Vector3(), _goal = new 
 const nxOf = (dx, d) => dx / (d || 1), nzOf = (dz, d) => dz / (d || 1);
 
 export const BOSSES = ['boss', 'eraser', 'inkblot'];
+// each limb has its own health, as a share of the enemy's; shot off when it runs out
+const LIMB_HP = { arm: 0.45, fore: 0.3, leg: 0.5, shin: 0.35 };
 export const STATE_CODES = { spawn: 0, hunt: 1, stunned: 2, dead: 3 }; export const STATE_NAMES = ['spawn', 'hunt', 'stunned', 'dead'];
 export const TYPES = {
-  grunt: { hp: 100, speed: 5.2, weapon: 'rifle', range: 28, stop: 16, keep: 7, burst: 3, burstInt: 0.15, cool: [1.6, 2.6], dmg: 6, spread: 0.055, pspeed: 36, score: 100, scale: 1.0, name: '小兵', hat: 'cap', build: { bodyW: 1, headS: 1, limbR: 0.032 } },
-  rusher: { hp: 70, speed: 7.6, weapon: 'blade', lunge: 2.9, reach: 3.0, standoff: 1.9, cool: [1.0, 1.5], dmg: 15, score: 120, scale: 0.95, name: '冲锋怪', hat: 'band', build: { bodyW: 0.82, headS: 0.95, limbR: 0.027 } },
-  heavy: { hp: 320, speed: 3.0, weapon: 'shotgun', range: 18, stop: 9, keep: 5, pellets: 7, cool: [2.4, 3.2], dmg: 5, spread: 0.13, pspeed: 32, score: 260, scale: 1.25, name: '重装怪', hat: 'helmet', build: { bodyW: 1.55, headS: 0.88, limbR: 0.05 } },
-  sniper: { hp: 60, speed: 3.6, weapon: 'sniper', range: 90, stop: 90, keep: 15, aimTime: 1.7, cool: [2.8, 3.8], dmg: 22, spread: 0.006, pspeed: 95, score: 180, scale: 1.05, name: '狙击怪', stationary: true, hat: 'hood', build: { bodyW: 0.78, headS: 0.92, limbR: 0.026 } },
-  shield: { hp: 150, speed: 3.8, weapon: 'pistol', range: 20, stop: 8, keep: 4, burst: 2, burstInt: 0.2, cool: [1.8, 2.6], dmg: 5, spread: 0.06, pspeed: 34, score: 200, scale: 1.05, name: '盾牌怪', hat: 'helmet', shield: true, build: { bodyW: 1.2, headS: 0.9, limbR: 0.042 } },
-  bomber: { hp: 26, speed: 6.5, weapon: 'bomb', fuseRange: 3.4, fuse: 1.05, blast: 4.2, dmg: 24, score: 150, scale: 0.9, name: '墨水炸弹', ink: INK.BLACK, model: 'bomber' },
-  flyer: { hp: 40, speed: 6.2, weapon: 'dive', dmg: 10, cool: [2.8, 4.2], score: 140, scale: 1.5, name: '纸黄蜂', flying: true, model: 'flyer' },
-  boss: { hp: 2600, speed: 3.2, weapon: 'boss', bossKind: 'doodler', range: 32, stop: 6, keep: 0, cool: [2.6, 3.6], dmg: 22, score: 2500, scale: 2.7, name: '涂鸦魔王', boss: true, ink: INK.BLACK, hat: 'crown', build: { bodyW: 1.35, headS: 1.15, limbR: 0.06 } },
-  eraser: { hp: 3400, speed: 4.2, weapon: 'boss', bossKind: 'eraser', range: 30, stop: 8, keep: 0, cool: [2.2, 3.2], dmg: 26, score: 3200, scale: 2.6, name: '橡皮擦魔王', boss: true, ink: INK.PINK, model: 'blob', build: {} },
-  inkblot: { hp: 3000, speed: 3.0, weapon: 'boss', bossKind: 'inkblot', range: 34, stop: 10, keep: 0, cool: [2.4, 3.4], dmg: 20, score: 3600, scale: 2.4, name: '墨渍魔王', boss: true, ink: INK.BLACK, model: 'blob', build: {} },
+  grunt: { hp: 100, speed: 5.2, weapon: 'rifle', range: 28, stop: 16, keep: 7, burst: 3, burstInt: 0.15, cool: [1.6, 2.6], dmg: 6, spread: 0.055, pspeed: 36, score: 100, scale: 1.0, name: 'Goblin Archer', hat: 'goblin', ink: INK.GOBLIN, gear: INK.LEATHER, build: { bodyW: 1, headS: 1, limbR: 0.032 } },
+  rusher: { hp: 70, speed: 7.6, weapon: 'blade', lunge: 2.9, reach: 3.0, standoff: 1.9, cool: [1.0, 1.5], dmg: 15, score: 120, scale: 0.95, name: 'Berserker', hat: 'horns', ink: INK.SKIN, gear: INK.STEEL, build: { bodyW: 0.82, headS: 0.95, limbR: 0.027 } },
+  heavy: { hp: 320, speed: 3.0, weapon: 'shotgun', range: 18, stop: 9, keep: 5, pellets: 7, cool: [2.4, 3.2], dmg: 5, spread: 0.13, pspeed: 32, score: 260, scale: 1.25, name: 'Ogre Crossbowman', hat: 'greathelm', ink: INK.OGRE, gear: INK.STEEL, build: { bodyW: 1.55, headS: 0.88, limbR: 0.05 } },
+  sniper: { hp: 60, speed: 3.6, weapon: 'sniper', range: 90, stop: 90, keep: 15, aimTime: 1.7, cool: [2.8, 3.8], dmg: 22, spread: 0.006, pspeed: 95, score: 180, scale: 1.05, name: 'Longbowman', stationary: true, hat: 'hood', ink: INK.FOLIAGE, gear: INK.LEATHER, build: { bodyW: 0.78, headS: 0.92, limbR: 0.026 } },
+  shield: { hp: 150, speed: 3.8, weapon: 'pistol', range: 20, stop: 8, keep: 4, burst: 2, burstInt: 0.2, cool: [1.8, 2.6], dmg: 5, spread: 0.06, pspeed: 34, score: 200, scale: 1.05, name: 'Shield Knight', hat: 'knight', shield: true, ink: INK.STEEL, gear: INK.STEEL, build: { bodyW: 1.2, headS: 0.9, limbR: 0.042 } },
+  bomber: { hp: 26, speed: 6.5, weapon: 'bomb', fuseRange: 3.4, fuse: 1.05, blast: 4.2, dmg: 24, score: 150, scale: 0.9, name: 'Powder Imp', ink: INK.BLACK, model: 'bomber' },
+  flyer: { hp: 40, speed: 6.2, weapon: 'dive', dmg: 10, cool: [2.8, 4.2], score: 140, scale: 1.5, name: 'Wyvern Whelp', flying: true, model: 'flyer', ink: INK.RED },
+  boss: { hp: 2600, speed: 3.2, weapon: 'boss', bossKind: 'doodler', range: 32, stop: 6, keep: 0, cool: [2.6, 3.6], dmg: 22, score: 2500, scale: 2.7, name: 'Lich King', boss: true, ink: INK.BLACK, gear: INK.GOLD, hat: 'crown', build: { bodyW: 1.35, headS: 1.15, limbR: 0.06 } },
+  eraser: { hp: 3400, speed: 4.2, weapon: 'boss', bossKind: 'eraser', range: 30, stop: 8, keep: 0, cool: [2.2, 3.2], dmg: 26, score: 3200, scale: 2.6, name: 'Rune Golem', boss: true, ink: INK.PINK, model: 'blob', build: {} },
+  inkblot: { hp: 3000, speed: 3.0, weapon: 'boss', bossKind: 'inkblot', range: 34, stop: 10, keep: 0, cool: [2.4, 3.4], dmg: 20, score: 3600, scale: 2.4, name: 'Miasma Slime', boss: true, ink: INK.BLACK, model: 'blob', build: {} },
 };
 
 // ---------------- doodle model kit ----------------
@@ -60,21 +64,100 @@ function doodleFace(headG, solid, opts = {}) {
 }
 function buildHat(headG, mat, solid, T) {
   const h = T.hat;
-  if (h === 'cap') { const c = new THREE.Mesh(new THREE.SphereGeometry(0.29, 10, 5, 0, TAU, 0, Math.PI * 0.5), mat); c.position.y = 0.05; c.scale.y = 0.62; headG.add(c); const brim = bx(0.34, 0.035, 0.24, 0, 0.05, 0.24, mat, headG); brim.rotation.x = -0.18; }
-  else if (h === 'band') { const b = new THREE.Mesh(new THREE.TorusGeometry(0.28, 0.028, 5, 14), solid); b.rotation.x = Math.PI / 2; b.position.y = 0.11; headG.add(b); for (const [dx, dz, a] of [[0.24, -0.22, 0.5], [0.2, -0.3, -0.3]]) { const t = bx(0.04, 0.03, 0.4, dx, 0.08 - dz * 0.2, -0.26, solid, headG); t.rotation.y = a; } for (let i = 0; i < 4; i++) { const sp = new THREE.Mesh(new THREE.ConeGeometry(0.055, 0.2, 4), mat); sp.position.set(-0.12 + i * 0.08, 0.28, 0.02); sp.rotation.z = (i - 1.5) * 0.35; headG.add(sp); } }
+  const cone = (r, len, seg, x, y, z, rx, rz, m = mat) => { const c = new THREE.Mesh(new THREE.ConeGeometry(r, len, seg), m); c.position.set(x, y, z); c.rotation.x = rx; c.rotation.z = rz; headG.add(c); return c; };
+  if (h === 'goblin') {
+    // big pointed ears out to the sides and a scrappy leather cap with a notch
+    for (const sx of [-1, 1]) cone(0.08, 0.42, 4, sx * 0.4, 0.02, -0.02, 0, -sx * 1.25);
+    const c = new THREE.Mesh(new THREE.SphereGeometry(0.29, 9, 5, 0, TAU, 0, Math.PI * 0.45), mat); c.position.y = 0.06; c.scale.y = 0.7; headG.add(c);
+    cone(0.06, 0.22, 4, 0, 0.3, -0.05, -0.4, 0);
+    for (const sx of [-1, 1]) { const t = bx(0.03, 0.08, 0.02, sx * 0.05, -0.17, 0.25, solid, headG); t.rotation.z = sx * 0.3; }   // underbite fangs
+  } else if (h === 'horns') {
+    // a round iron cap with a nose guard and two curling horns
+    const c = new THREE.Mesh(new THREE.SphereGeometry(0.31, 10, 6, 0, TAU, 0, Math.PI * 0.5), mat); c.position.y = 0.02; c.scale.y = 0.8; headG.add(c);
+    const rim = new THREE.Mesh(new THREE.TorusGeometry(0.305, 0.03, 4, 14), solid); rim.rotation.x = Math.PI / 2; rim.position.y = 0.02; headG.add(rim);
+    bx(0.04, 0.2, 0.03, 0, -0.06, 0.3, solid, headG);
+    for (const sx of [-1, 1]) { const hr = new THREE.Mesh(new THREE.TorusGeometry(0.16, 0.045, 5, 8, Math.PI * 0.75), mat); hr.position.set(sx * 0.3, 0.14, 0); hr.rotation.set(0, Math.PI / 2, sx > 0 ? 0 : Math.PI); hr.rotation.z += sx * 0.2; headG.add(hr); }
+  } else if (h === 'greathelm') {
+    // a flat-topped bucket helm with an eye slit and breathing holes
+    const c = new THREE.Mesh(new THREE.CylinderGeometry(0.31, 0.3, 0.52, 10), mat); c.position.y = 0.04; headG.add(c);
+    bx(0.42, 0.035, 0.05, 0, 0.06, 0.29, solid, headG); bx(0.035, 0.24, 0.05, 0, -0.06, 0.3, solid, headG);
+    for (let i = 0; i < 3; i++) sph(0.016, 0.1, -0.1 + i * 0.06, 0.29, solid, headG, 4);
+    const top = new THREE.Mesh(new THREE.TorusGeometry(0.3, 0.025, 4, 14), solid); top.rotation.x = Math.PI / 2; top.position.y = 0.3; headG.add(top);
+  } else if (h === 'knight') {
+    // a sallet with a visor and a tall red plume
+    const c = new THREE.Mesh(new THREE.SphereGeometry(0.32, 10, 6, 0, TAU, 0, Math.PI * 0.55), mat); c.scale.y = 0.9; headG.add(c);
+    const v = bx(0.5, 0.06, 0.12, 0, 0.0, 0.25, mat, headG); v.rotation.x = -0.25;
+    bx(0.36, 0.02, 0.04, 0, -0.03, 0.31, solid, headG);
+    const plume = makeInkMaterial({ ink: INK.RED, shadeScale: 0, shadeBias: 1 });
+    for (let i = 0; i < 4; i++) cone(0.05, 0.32, 5, 0, 0.36 + i * 0.02, -0.06 - i * 0.07, -0.5 - i * 0.25, 0, plume);
+  } else if (h === 'hood') { const c = new THREE.Mesh(new THREE.SphereGeometry(0.33, 10, 7, 0, TAU, 0, Math.PI * 0.62), mat); c.position.y = -0.02; c.scale.set(1.03, 1.15, 0.95); headG.add(c); const tail = new THREE.Mesh(new THREE.ConeGeometry(0.13, 0.5, 5), mat); tail.position.set(0, 0.16, -0.3); tail.rotation.x = 1.5; headG.add(tail); const f = bx(0.02, 0.18, 0.02, 0.12, 0.3, -0.05, solid, headG); f.rotation.z = -0.5; }
+  else if (h === 'crown') {
+    // a lich's crown: tall uneven spikes over a heavy band, with a hollow-eyed skull face beneath
+    for (let i = 0; i < 7; i++) { const a = (i / 7) * TAU; const sp = new THREE.Mesh(new THREE.ConeGeometry(0.06, i % 2 ? 0.24 : 0.36, 4), mat); sp.position.set(Math.cos(a) * 0.22, i % 2 ? 0.36 : 0.42, Math.sin(a) * 0.22); headG.add(sp); }
+    const b = new THREE.Mesh(new THREE.TorusGeometry(0.24, 0.045, 4, 14), mat); b.rotation.x = Math.PI / 2; b.position.y = 0.24; headG.add(b);
+    sph(0.04, 0, 0.3, 0.24, makeInkMaterial({ ink: INK.GREEN, fill: true }), headG, 6);
+  }
+  else if (h === 'cap') { const c = new THREE.Mesh(new THREE.SphereGeometry(0.29, 10, 5, 0, TAU, 0, Math.PI * 0.5), mat); c.position.y = 0.05; c.scale.y = 0.62; headG.add(c); const brim = bx(0.34, 0.035, 0.24, 0, 0.05, 0.24, mat, headG); brim.rotation.x = -0.18; }
   else if (h === 'helmet') { const c = new THREE.Mesh(new THREE.SphereGeometry(0.32, 10, 6, 0, TAU, 0, Math.PI * 0.55), mat); c.position.y = 0.0; c.scale.y = 0.85; headG.add(c); const rim = new THREE.Mesh(new THREE.TorusGeometry(0.315, 0.03, 4, 14), mat); rim.rotation.x = Math.PI / 2; rim.position.y = -0.02; headG.add(rim); }
-  else if (h === 'hood') { const c = new THREE.Mesh(new THREE.SphereGeometry(0.33, 10, 7, 0, TAU, 0, Math.PI * 0.62), mat); c.position.y = -0.02; c.scale.set(1.03, 1.15, 0.95); headG.add(c); const tail = new THREE.Mesh(new THREE.ConeGeometry(0.13, 0.5, 5), mat); tail.position.set(0, 0.16, -0.3); tail.rotation.x = 1.5; headG.add(tail); }
-  else if (h === 'crown') { for (let i = 0; i < 6; i++) { const a = (i / 6) * TAU; const sp = new THREE.Mesh(new THREE.ConeGeometry(0.07, 0.26, 4), mat); sp.position.set(Math.cos(a) * 0.22, 0.34, Math.sin(a) * 0.22); headG.add(sp); } const b = new THREE.Mesh(new THREE.TorusGeometry(0.24, 0.035, 4, 14), mat); b.rotation.x = Math.PI / 2; b.position.y = 0.24; headG.add(b); }
+}
+// a bow held upright in the hand: the stave bows forward (+z), the string runs straight down the middle
+function bow(gun, mat, solid, r, thick) {
+  const g = new THREE.TorusGeometry(r, thick, 4, 12, Math.PI); g.rotateZ(-Math.PI / 2); g.rotateY(-Math.PI / 2); g.scale(1, 1, 0.55);
+  const m = new THREE.Mesh(g, mat); m.position.set(0, 0.05, 0.02); gun.add(m);
+  bx(0.008, r * 2, 0.008, 0, 0.05, 0.02, solid, gun);
+  const arrow = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.008, r * 1.5, 4), solid); arrow.rotation.x = Math.PI / 2; arrow.position.set(0.015, 0.05, r * 0.5); gun.add(arrow);
+}
+function crossbowProp(gun, mat, solid, s) {
+  bx(0.08 * s, 0.09 * s, 0.6 * s, 0, 0.02, 0.2 * s, mat, gun);
+  bx(0.75 * s, 0.05 * s, 0.05 * s, 0, 0.05, 0.45 * s, solid, gun);
+  for (const sx of [-1, 1]) { const st = bx(0.006, 0.006, 0.4 * s, sx * 0.17 * s, 0.07, 0.3 * s, solid, gun); st.rotation.y = -sx * 1.0; }
 }
 export function buildWeaponProp(gun, mat, solid, T) {
-  if (T.weapon === 'blade') { bx(0.02, 0.05, 0.95, 0, 0.04, 0.42, mat, gun); bx(0.11, 0.11, 0.03, 0, 0.04, -0.06, solid, gun); bx(0.035, 0.045, 0.24, 0, 0.04, -0.19, solid, gun); }
-  else if (T.weapon === 'shotgun') { bx(0.1, 0.13, 0.66, 0, 0.02, 0.2, mat, gun); const b = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.035, 0.5, 6), solid); b.rotation.x = Math.PI / 2; b.position.set(0, 0.08, 0.5); gun.add(b); }
-  else if (T.weapon === 'sniper') { bx(0.075, 0.11, 0.6, 0, 0.02, 0.15, mat, gun); const b = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, 0.95, 6), solid); b.rotation.x = Math.PI / 2; b.position.set(0, 0.05, 0.72); gun.add(b); bx(0.06, 0.07, 0.22, 0, 0.13, 0.06, solid, gun); }
-  else if (T.weapon === 'pistol') { bx(0.055, 0.09, 0.3, 0, 0.03, 0.13, mat, gun); bx(0.045, 0.11, 0.055, 0, -0.05, 0, solid, gun); }
-  else if (T.weapon === 'boss') { const pen = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.1, 2.4, 7), makeInkMaterial({ ink: INK.ORANGE, shadeScale: 0, shadeBias: 1 })); pen.position.y = 0.7; gun.add(pen); const tip = new THREE.Mesh(new THREE.ConeGeometry(0.1, 0.38, 6), solid); tip.position.y = 2.08; gun.add(tip); const er = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.11, 0.26, 8), makeInkMaterial({ ink: INK.PINK, shadeScale: 0, shadeBias: 1 })); er.position.y = -0.62; gun.add(er); }
-  else { bx(0.085, 0.12, 0.5, 0, 0.02, 0.16, mat, gun); const b = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.022, 0.34, 6), solid); b.rotation.x = Math.PI / 2; b.position.set(0, 0.05, 0.52); gun.add(b); bx(0.05, 0.16, 0.09, 0, -0.09, 0.08, mat, gun); }
+  const w = T.weapon;
+  if (w === 'blade') {
+    // a bearded axe: a long haft and a crescent head
+    const haft = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, 1.0, 6), solid); haft.rotation.x = Math.PI / 2; haft.position.set(0, 0.04, 0.32); gun.add(haft);
+    const head = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.22, 0.03, 10, 1, false, 0, Math.PI), mat); head.rotation.set(0, 0, Math.PI / 2); head.position.set(0, 0.1, 0.72); gun.add(head);
+    bx(0.04, 0.06, 0.1, 0, 0.04, 0.74, solid, gun);
+  }
+  else if (w === 'shotgun') crossbowProp(gun, mat, solid, 1.35);             // the ogre's arbalest throws a fan of bolts
+  else if (w === 'sniper') bow(gun, mat, solid, 0.62, 0.022);               // a longbow
+  else if (w === 'pistol') crossbowProp(gun, mat, solid, 0.7);              // the knight's hand crossbow
+  else if (w === 'boss') {
+    // the lich's staff: a crooked black shaft topped with a skull and a green soul gem
+    const staff = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.09, 2.6, 7), makeInkMaterial({ ink: INK.BLACK, shadeScale: 0, shadeBias: 1 })); staff.position.y = 0.6; gun.add(staff);
+    const skull = new THREE.Mesh(new THREE.SphereGeometry(0.22, 8, 6), mat); skull.position.y = 2.0; gun.add(skull);
+    for (const sx of [-1, 1]) sph(0.05, sx * 0.08, 2.02, 0.17, solid, gun, 5);
+    sph(0.12, 0, 2.38, 0, makeInkMaterial({ ink: INK.GREEN, fill: true }), gun, 7);
+    for (let i = 0; i < 4; i++) { const a = i / 4 * TAU; const c = bx(0.03, 0.34, 0.03, Math.cos(a) * 0.12, 2.3, Math.sin(a) * 0.12, solid, gun); c.rotation.set(Math.sin(a) * 0.4, 0, -Math.cos(a) * 0.4); }
+  }
+  // player figures seen by others in a match
+  else if (w === 'dragon') { const s = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, 1.0, 6), mat); s.rotation.x = Math.PI / 2; s.position.set(0, 0.03, 0.3); gun.add(s); const h = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.12, 0.26), makeInkMaterial({ ink: INK.RED })); h.position.set(0, 0.05, 0.85); gun.add(h); sph(0.02, 0.05, 0.09, 0.9, makeInkMaterial({ ink: INK.FIRE, fill: true }), gun, 5); sph(0.02, -0.05, 0.09, 0.9, makeInkMaterial({ ink: INK.FIRE, fill: true }), gun, 5); }
+  else if (w === 'storm') { const s = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.022, 0.9, 6), mat); s.rotation.x = Math.PI / 2; s.position.set(0, 0.03, 0.3); gun.add(s); for (const sx of [-1, 1]) bx(0.02, 0.02, 0.22, sx * 0.05, 0.03, 0.8, solid, gun); sph(0.05, 0, 0.03, 0.82, makeInkMaterial({ ink: INK.BOLT, fill: true }), gun, 8); }
+  else if (w === 'voidhand') { sph(0.08, 0, 0.12, 0.12, makeInkMaterial({ ink: INK.BLACK, fill: true }), gun, 10); const r = new THREE.Mesh(new THREE.TorusGeometry(0.12, 0.01, 4, 20), makeInkMaterial({ ink: INK.ARCANE, fill: true })); r.position.set(0, 0.12, 0.12); gun.add(r); }
+  else if (w === 'staff') { const s = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, 1.2, 6), mat); s.rotation.x = Math.PI / 2; s.position.set(0, 0.03, 0.3); gun.add(s); const c = new THREE.Mesh(new THREE.OctahedronGeometry(0.09, 0), makeInkMaterial({ ink: INK.PINK, fill: true })); c.position.set(0, 0.03, 0.95); gun.add(c); }
+  else if (w === 'wand') { const s = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.04, 0.8, 6), mat); s.rotation.x = Math.PI / 2; s.position.set(0, 0.03, 0.25); gun.add(s); sph(0.07, 0, 0.03, 0.68, makeInkMaterial({ ink: INK.ORANGE, fill: true }), gun, 6); }
+  else if (w === 'arbalest') crossbowProp(gun, mat, solid, 1.1);
+  else if (w === 'sword') { bx(0.02, 0.07, 0.95, 0, 0.04, 0.5, mat, gun); bx(0.3, 0.035, 0.035, 0, 0.04, 0.02, solid, gun); bx(0.035, 0.04, 0.22, 0, 0.04, -0.11, solid, gun); sph(0.035, 0, 0.04, -0.23, solid, gun, 5); }
+  else bow(gun, mat, solid, 0.42, 0.02);                                   // goblin shortbow
 }
 
+// Fewer draw calls: under every joint, the child meshes that share a material (a head's eyes, brows,
+// mouth, hat pieces...) are baked into one mesh. Joints, hit markers and anything flagged
+// userData.keep stay separate, so animation, gore and hit flashes work exactly as before.
+export function mergeParts(root) {
+  root.traverse((node) => {
+    const groups = new Map();
+    for (const c of node.children) if (c.isMesh && !c.isInstancedMesh && c.children.length === 0 && !c.userData.keep) { const k = c.material.uuid; if (!groups.has(k)) groups.set(k, []); groups.get(k).push(c); }
+    for (const list of groups.values()) {
+      if (list.length < 2) continue;
+      const geos = list.map((m) => { m.updateMatrix(); const g = m.geometry.index ? m.geometry.toNonIndexed() : m.geometry.clone(); g.applyMatrix4(m.matrix); for (const a of Object.keys(g.attributes)) if (a !== 'position' && a !== 'normal') g.deleteAttribute(a); return g; });
+      const merged = mergeGeometries(geos, false); if (!merged) continue;
+      const mm = new THREE.Mesh(merged, list[0].material); for (const m of list) node.remove(m); node.add(mm);
+    }
+  });
+  return root;
+}
 export function buildHumanoid(mat, solid, T) {
   const root = new THREE.Group(); const parts = {}, J = {};
   const build = T.build || {};
@@ -91,7 +174,9 @@ export function buildHumanoid(mat, solid, T) {
   parts.head = new THREE.Object3D(); parts.head.position.y = 0.26; headG.add(parts.head);
   const faceG = new THREE.Group(); faceG.position.y = 0.26; faceG.scale.setScalar(headS); headG.add(faceG);
   const fc = doodleFace(faceG, solid, { ez: 0.2 * headS + 0.06, smile: T.weapon === 'blade' });
-  const hatG = new THREE.Group(); hatG.position.y = 0.26; hatG.scale.setScalar(headS); headG.add(hatG); buildHat(hatG, mat, solid, T);
+  // helmets, hoods and weapons can be drawn in their own material (steel, leather, gold)
+  const gear = T.gear != null ? makeInkMaterial({ ink: T.gear }) : mat;
+  const hatG = new THREE.Group(); hatG.position.y = 0.26; hatG.scale.setScalar(headS); headG.add(hatG); buildHat(hatG, gear, solid, T);
   const shY = 0.46, shX = 0.26 * bodyW;
   const armL = noodle(0.3, limbR, mat, torso, -shX, shY, 0), armR = noodle(0.3, limbR, mat, torso, shX, shY, 0);
   const foreL = noodle(0.28, limbR * 0.92, mat, armL, 0, -0.3, 0), foreR = noodle(0.28, limbR * 0.92, mat, armR, 0, -0.3, 0);
@@ -100,20 +185,23 @@ export function buildHumanoid(mat, solid, T) {
   const shinL = noodle(0.42, limbR * 1.05, mat, legL, 0, -0.42, 0), shinR = noodle(0.42, limbR * 1.05, mat, legR, 0, -0.42, 0);
   shoe(mat, shinL, -0.42, bodyW); shoe(mat, shinR, -0.42, bodyW);
   for (const [k, g] of [['armL', armL], ['armR', armR], ['foreL', foreL], ['foreR', foreR], ['legL', legL], ['legR', legR], ['shinL', shinL], ['shinR', shinR]]) parts[k] = g.userData.mid;
-  const gun = new THREE.Group(); gun.position.set(0, -0.29, 0.07); foreR.add(gun); buildWeaponProp(gun, mat, solid, T);
+  const gun = new THREE.Group(); gun.position.set(0, -0.29, 0.07); foreR.add(gun); buildWeaponProp(gun, gear, solid, T);
   const tip = new THREE.Object3D(); tip.position.set(0, 0.05, T.weapon === 'blade' ? 0.92 : T.weapon === 'boss' ? 0.4 : 0.78); gun.add(tip);
   let shieldG = null;
   if (T.shield) {
     shieldG = new THREE.Group(); shieldG.position.set(-0.17, 0.34, 0.46); torso.add(shieldG);
     const plate = bx(0.92, 1.3, 0.07, 0, 0, 0, mat, shieldG);
     bx(0.62, 0.06, 0.09, 0, 0.26, 0.04, solid, shieldG); bx(0.06, 0.62, 0.09, 0, 0.26, 0.04, solid, shieldG);
+    // a heater shield: the point at the bottom, a rim and a boss
+    const pt = new THREE.Mesh(new THREE.CylinderGeometry(0.46, 0.0, 0.5, 4, 1), mat); pt.rotation.y = Math.PI / 4; pt.scale.set(1, 1, 0.11); pt.position.y = -0.9; shieldG.add(pt);
+    sph(0.09, 0, 0.0, 0.05, solid, shieldG, 6);
     parts.shield = new THREE.Object3D(); shieldG.add(parts.shield);
   }
   Object.assign(J, { hips, torso, headG, armL, armR, foreL, foreR, legL, legR, shinL, shinR, gun, shieldG });
   const hit = [['head', 0.3], ['torso', 0.33], ['hips', 0.2], ['armL', 0.11], ['armR', 0.11], ['foreL', 0.1], ['foreR', 0.1], ['legL', 0.13], ['legR', 0.13], ['shinL', 0.11], ['shinR', 0.11]];
   if (T.shield) hit.unshift(['shield', 0.66]);
-  root.scale.setScalar(T.scale);
-  return { root, parts, J, tip, face: fc, hit };
+  root.scale.setScalar(T.scale); mergeParts(root);
+  return { root, parts, J, tip, face: fc, hit, gear };
 }
 function buildBomber(mat, solid, T, boss = false) {
   const root = new THREE.Group(); const parts = {}, J = {};
@@ -126,6 +214,10 @@ function buildBomber(mat, solid, T, boss = false) {
   let spark = null;
   if (!boss) {
     const cap = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.13, 0.14, 7), mat); cap.position.y = 0.76; torso.add(cap);
+    // a little imp: two horns and a pointed tail behind the powder bomb it lives in
+    for (const sx of [-1, 1]) { const h = new THREE.Mesh(new THREE.ConeGeometry(0.06, 0.24, 5), solid); h.position.set(sx * 0.22, 0.72, 0.08); h.rotation.z = -sx * 0.5; torso.add(h); }
+    const tl = new THREE.Mesh(new THREE.TubeGeometry(new THREE.QuadraticBezierCurve3(V3(0, 0.15, -0.4), V3(0, -0.05, -0.75), V3(0, 0.25, -0.85)), 6, 0.02, 4, false), solid); torso.add(tl);
+    const tip2 = new THREE.Mesh(new THREE.ConeGeometry(0.06, 0.12, 3), solid); tip2.position.set(0, 0.3, -0.86); torso.add(tip2);
     const fuse = new THREE.Mesh(new THREE.TubeGeometry(new THREE.QuadraticBezierCurve3(V3(0, 0.8, 0), V3(0.16, 1.0, 0), V3(0.24, 1.14, 0)), 5, 0.02, 5, false), solid); torso.add(fuse);
     spark = new THREE.Mesh(new THREE.SphereGeometry(0.075, 6, 5), makeInkMaterial({ ink: INK.ORANGE, fill: true })); spark.position.set(0.24, 1.14, 0); torso.add(spark);
   } else if (T.bossKind === 'inkblot') {
@@ -153,6 +245,10 @@ function buildFlyer(mat, solid, T) {
   const headG = new THREE.Group(); headG.position.set(0, -0.06, 0.3); headG.scale.setScalar(0.72); body.add(headG);
   const fc = doodleFace(headG, solid, { ex: 0.11, ey: 0.02, ez: 0.16, er: 0.05 });
   const tail = bx(0.04, 0.28, 0.3, 0, 0.14, -0.62, mat, body);
+  // a wyvern hatchling: horns, a barbed tail and claws trailing on the wing tips
+  for (const sx of [-1, 1]) { const h = new THREE.Mesh(new THREE.ConeGeometry(0.05, 0.22, 4), solid); h.position.set(sx * 0.1, 0.18, 0.3); h.rotation.x = -0.6; body.add(h); }
+  const barb = new THREE.Mesh(new THREE.ConeGeometry(0.09, 0.2, 3), solid); barb.rotation.x = -Math.PI / 2; barb.position.set(0, 0.14, -0.85); body.add(barb);
+  for (const w of [wl, wr]) for (let i = 0; i < 3; i++) { const c = new THREE.Mesh(new THREE.ConeGeometry(0.035, 0.18, 3), solid); c.position.set(-0.3 + i * 0.3, 0, -0.3); c.rotation.x = -Math.PI / 2; w.add(c); }
   Object.assign(J, { body, wl, wr, headG, torso: body, gun: new THREE.Group() });
   root.scale.setScalar(T.scale);
   return { root, parts, J, tip: headG, face: fc, hit: [['torso', 0.48]] };
@@ -258,6 +354,7 @@ export class EnemyManager {
       path: null, pathI: 0, pathT: 0, pathGoal: null, losT: 0, los: false, cool: rand(0.6, 1.4), burstLeft: 0, burstT: 0, aimT: 0, attackT: 0, attackHit: false, stunDur: 0, stuckT: 0, strafeDir: Math.random() < 0.5 ? 1 : -1, strafeT: rand(1, 2), deadT: 0,
       appAng: (this._slot++) * 2.39996, appR: 0, appT: rand(0, 2), keepMul: rand(0.75, 1.35), backoffT: 0,
       hitSpheres: model.hit.map(() => new THREE.Vector3()), fuseT: -1, shieldHp: T.shield ? 2 : 0, flyState: 'orbit', flyT: rand(0, 3), orbitDir: Math.random() < 0.5 ? 1 : -1, bossAtk: null, rootDetached: false };
+    e.gear = model.gear || mat; e.solid = solid;
     e.id = id ?? this.nextId++; this.byId.set(e.id, e);
     e.body.alwaysStep = true; if (T.flying) e.body.noSnap = true; e.root.position.copy(pos); e.root.scale.setScalar(0.001);
     this.ctx.scene.add(e.root); this.enemies.push(e); this.alive++;
@@ -304,7 +401,7 @@ export class EnemyManager {
     if (!e.alive) return;
     if (this.mirror) {
       // show the hit right away, let the host decide what it did
-      if (info.part !== 'shield') { e.flinch = 1; e.flashT = 0.07; if (!e.flashOn) { setFill(e.mat, true); e.flashOn = true; } this.ctx.effects.blood(info.point || e.center, info.dir || _up, clamp(0.5 + amount / 70, 0.5, 2.2), { ink: e.T.ink === INK.BLACK ? INK.BLACK : INK.RED }); this.ctx.hud.hitmarker(false, info.crit); }
+      if (info.part !== 'shield') { e.flinch = 1; e.flashT = 0.07; if (!e.flashOn) { setFill(e.mat, true); e.flashOn = true; } this.ctx.effects.blood(info.point || e.center, info.dir || _up, clamp(0.5 + amount / 70, 0.5, 2.2), { ink: this._bloodInk(e) }); this.ctx.hud.hitmarker(false, info.crit); }
       if (this.onClientHit) this.onClientHit(e, amount, info);
       return;
     }
@@ -314,23 +411,191 @@ export class EnemyManager {
       this.ctx.hud.hitmarker(false, false); return;
     }
     amount *= this.mods.damage;
+    // a shot to a limb mostly hurts the limb: it takes the full hit, the body only a share of it
+    let limbKey = null;
+    if (this._isHumanoid(e) && !e.T.boss && /^(arm|fore|leg|shin)[LR]$/.test(info.part || '') && info.source !== 'katana' && info.source !== 'focus' && info.source !== 'blast') {
+      limbKey = info.part; e.limbHp = e.limbHp || {};
+      if (e.limbHp[limbKey] == null) e.limbHp[limbKey] = e.maxHp * LIMB_HP[limbKey.slice(0, -1)];
+      e.limbHp[limbKey] -= amount; amount *= 0.35;
+    }
+    if (info.dot) {
+      // damage over time (burning, the void's pull, lightning ticks): no flash, blood or hit markers each tick
+      e.hp -= amount; if (e.state === 'spawn') { e.state = 'hunt'; e.root.scale.setScalar(e.T.scale); }
+      if (e.T.boss && this.onBoss) this.onBoss(e);
+      if (e.hp <= 0) { this.ctx.hud.hitmarker(true, false); this.kill(e, info); }
+      return;
+    }
     e.hp -= amount; e.flinch = 1; e.flashT = 0.07; if (!e.flashOn) { setFill(e.mat, true); e.flashOn = true; }
     const dir = info.dir || _d.set(0, 1, 0); const amt = clamp(0.5 + amount / 70, 0.5, 2.2) * (e.T.boss ? 1.6 : 1);
-    this.ctx.effects.blood(info.point || e.center, dir, amt, { ink: e.T.ink === INK.BLACK ? INK.BLACK : INK.RED });
+    this.ctx.effects.blood(info.point || e.center, dir, amt, { ink: this._bloodInk(e) });
     if (info.crit) audio.headshot(e.center); else audio.hitEnemy(e.center);
     this.ctx.hud.hitmarker(e.hp <= 0, info.crit);
     if (info.source !== 'deflect') this.ctx.input.rumble(0.1, 0.3, 30);
     if (e.state === 'spawn') { e.state = 'hunt'; e.root.scale.setScalar(e.T.scale); }
     if (e.T.boss && this.onBoss) this.onBoss(e);
+    if (e.hp > 0) { if (limbKey && e.limbHp[limbKey] <= 0) this._limbLost(e, limbKey, dir); else this._maybeSever(e, amount, info, dir); }
     if (e.hp <= 0) { this.ctx.game.hitstop(info.crit ? 0.05 : 0.025, 0.25); this.kill(e, info); }
+  }
+  // ---------------- magic status ----------------
+  // set alight: burns for dur seconds at dps, refreshed by more fire
+  ignite(e, dur = 4, dps = 12) { if (!e.alive || this.mirror) return; e.burnT = Math.max(e.burnT || 0, dur); e.burnDps = Math.max(e.burnDps || 0, dps); }
+  // electrocuted: a flicker, and anything short of a boss locks up for a moment
+  shock(e, t = 0.2) { if (!e.alive) return; e.shockT = Math.max(e.shockT || 0, t); if (!e.T.boss && !this.mirror && e.state !== 'spawn') { e.state = 'stunned'; e.t = 0; e.stunDur = Math.max(e.stunDur || 0, 0.28); } }
+  // a gravity well: everything inside radius is dragged toward the centre and lifted off its feet
+  pull(center, radius, strength, dt) {
+    for (const e of this.enemies) {
+      if (!e.alive || this.mirror) continue; _v.subVectors(center, e.body.pos); const d = _v.length(); if (d > radius || d < 0.05) continue;
+      const k = (1 - d / radius) * strength * (e.T.boss ? 0.25 : 1); _v.divideScalar(d);
+      e.body.vel.addScaledVector(_v, k * dt); e.body.vel.y += k * 0.35 * dt; e.body.onGround = false;
+      if (!e.T.boss && e.state !== 'spawn') { e.state = 'stunned'; e.t = 0; e.stunDur = 0.4; }
+    }
+  }
+  _statusTick(e, dt) {
+    const fx = this.ctx.spellfx, eff = this.ctx.effects;
+    if (e.burnT > 0) {
+      e.burnT -= dt; e.burnAcc = (e.burnAcc || 0) + e.burnDps * dt; e.flinch = Math.max(e.flinch, 0.35);
+      // flames licking up the body, and voxel smoke off the top
+      for (let i = 0; i < 2; i++) { _v3.copy(e.center); _v3.x += rand(-0.25, 0.25) * e.T.scale; _v3.y += rand(-0.6, 0.5) * e.T.scale; _v3.z += rand(-0.25, 0.25) * e.T.scale; eff._spawn('drop', _v3, _v.set(rand(-0.4, 0.4), rand(1.5, 3.2), rand(-0.4, 0.4)), { size: rand(0.06, 0.13) * e.T.scale, life: rand(0.25, 0.45), ink: Math.random() < 0.4 ? INK.FIRE : INK.ORANGE, fill: true, gravity: -3, drag: 2, collide: null, grow: 1.6, shrink: false }); }
+      if (fx && Math.random() < dt * 14) { _v3.copy(e.center); _v3.y += 0.6 * e.T.scale; fx.smoke.spawn(_v3, { hot: 0.35, size: rand(0.14, 0.24), rise: 2.6, life: rand(0.9, 1.6) }); }
+      if (e.burnAcc >= 3) { const a = e.burnAcc; e.burnAcc = 0; this.damage(e, a, { point: e.center.clone(), dir: _up, part: 'torso', source: 'flame', dot: true }); }
+      if (e.burnT <= 0) { e.burnDps = 0; e.burnAcc = 0; }
+    }
+    if (e.shockT > 0) {
+      e.shockT -= dt; const on = Math.random() < 0.5; if (on !== !!e.flashOn) { setFill(e.mat, on); e.flashOn = on; }
+      if (e.shockT <= 0 && e.flashOn) { setFill(e.mat, false); e.flashOn = false; }
+    }
+  }
+  // burnt or electrocuted to death: the body chars black and smoulders for a while
+  _char(e) { setInk(e.mat, INK.BLACK); if (e.gear && e.gear !== e.mat && e.gear.uniforms) setInk(e.gear, INK.BLACK); e.smolderT = 7; }
+  // ---------------- gore ----------------
+  // imps, the lich and the slime bleed black ichor; everything else bleeds red
+  _bloodInk(e) { return e.T.ink === INK.BLACK ? INK.BLACK : INK.BLOOD; }
+  _isHumanoid(e) { return !e.T.model && !e.T.flying && !!e.J.legL; }
+  // Meat and bone where a part came off, on the piece and on the body. s is the side of the joint
+  // the part sits on (-1: limbs hang down from their pivot, +1: the head and torso sit above it).
+  // The joints sit inside the body's shape, so the body keeps a short stub of the part, in its own
+  // material, poking out past the skin, and the wound is on the end of that: a ragged red cap, torn
+  // meat round the rim and a broken bone sticking out. Returns the end of the stub, which is where
+  // the blood spurt rides.
+  _capStump(e, obj, s, r, stub) {
+    const M = this.ctx.effects.gibMat, G = this.ctx.effects.gibGeo;
+    const wound = (parent, side) => {
+      const g = new THREE.Group(); parent.add(g);
+      const cap = new THREE.Mesh(G.knob, M.flesh); cap.scale.set(r * 1.25, r * 0.55, r * 1.25); g.add(cap);
+      const core = new THREE.Mesh(G.knob, M.blood); core.scale.set(r * 0.95, r * 0.62, r * 0.95); core.position.y = side * r * 0.08; g.add(core);
+      // torn meat round the rim
+      for (let k = 0; k < 6; k++) {
+        const a = k / 6 * TAU + rand(-0.3, 0.3); const t = new THREE.Mesh(G.chunk, k % 2 ? M.gore : M.flesh);
+        t.scale.set(r * rand(0.3, 0.45), r * rand(0.45, 0.8), r * rand(0.3, 0.45)); t.position.set(Math.cos(a) * r * 1.05, side * r * rand(0.1, 0.45), Math.sin(a) * r * 1.05); t.rotation.set(rand(0, 3), rand(0, 3), rand(0, 3)); g.add(t);
+      }
+      // the broken bone: a shaft with a splintered end
+      const bone = new THREE.Mesh(G.bone, M.bone); bone.scale.set(r * 1.25, r * 2.6, r * 1.25); bone.position.set(r * 0.12, side * r * 1.1, 0); bone.rotation.z = rand(-0.2, 0.2); g.add(bone);
+      for (let k = 0; k < 3; k++) { const sp = new THREE.Mesh(new THREE.ConeGeometry(r * 0.16, r * 0.7, 4), M.bone); const a = k / 3 * TAU; sp.position.set(r * 0.12 + Math.cos(a) * r * 0.12, side * r * 2.35, Math.sin(a) * r * 0.12); if (side < 0) sp.rotation.x = Math.PI; g.add(sp); }
+      return g;
+    };
+    // the piece: the wound sits at its pivot, facing away from the part
+    wound(obj, -s);
+    // the body: a stub of the part along its own axis, with the wound on its end
+    const stump = new THREE.Group(); stump.position.copy(obj.position); stump.quaternion.copy(obj.quaternion); obj.parent.add(stump);
+    if (stub > 0) { const m = new THREE.Mesh(new THREE.CylinderGeometry(r * 0.5, r * 0.6, stub, 8), e.mat); m.position.y = s * stub / 2; stump.add(m); }
+    const end = wound(stump, s); end.position.y = s * stub;
+    return end;
+  }
+  // Cut a part off: it flies as a bleeding gib, the body keeps a spurting stump, and the part stops
+  // being something you can hit or something the animation moves.
+  _sever(e, key, dir, power = 1, alive = false) {
+    const J = e.J, obj = J[key]; if (!obj || !obj.parent) return false;
+    const eff = this.ctx.effects, ink = this._bloodInk(e), b = e.T.build || {};
+    const s = key === 'headG' || key === 'torso' ? 1 : -1;
+    // wound size and how much of the part stays on the body, so the wound shows outside the body's shape
+    const lr = (b.limbR ?? 0.034);
+    // cartoon proportions: the wound is drawn much bigger than the noodle limb so it reads at a glance
+    const r = key === 'torso' ? 0.24 * (b.bodyW ?? 1) : key === 'headG' ? 0.11 : /^(arm|leg)/.test(key) ? Math.max(0.1, lr * 3.4) : Math.max(0.085, lr * 2.8);
+    const stub = key === 'torso' ? 0.06 : key === 'headG' ? 0.08 : /^arm/.test(key) ? 0.17 : /^leg/.test(key) ? 0.18 : 0.1;
+    obj.updateWorldMatrix(true, true);
+    const stump = this._capStump(e, obj, s, r, stub);
+    // everything inside the piece (a forearm under an arm, the weapon in a hand) goes with it
+    const inside = new Set(); obj.traverse((o) => inside.add(o));
+    this.ctx.scene.attach(obj);
+    _v.copy(dir).multiplyScalar(rand(2.5, 6) * power).add(_v2.set(rand(-2, 2), rand(2.5, 5), rand(-2, 2)).multiplyScalar(power));
+    eff.debris(obj, obj.position, _v, new THREE.Vector3(rand(-11, 11), rand(-11, 11), rand(-11, 11)), { radius: key === 'torso' ? 0.3 : key === 'headG' ? 0.22 : 0.12, blood: true, life: rand(90, 120) });
+    eff.stumpSpurt(stump, new THREE.Vector3(0, s, 0), alive ? 6 : 4, key === 'headG' || key === 'torso' ? 110 : 80, ink);
+    if (alive) { (e.stumps = e.stumps || []).push({ obj: stump, axis: new THREE.Vector3(0, s, 0), t: 0 }); }
+    stump.getWorldPosition(_v3); eff.blood(_v3, dir, key === 'torso' ? 2.4 : 1.4, { ink });
+    if (Math.random() < 0.7) eff.gibs(_v3, dir, key === 'torso' ? 6 : 2, 0.8 * power, e.T.scale * 0.8);
+    const gone = new Set(); for (const k in e.parts) if (inside.has(e.parts[k])) gone.add(k);
+    e.hit = e.hit.filter((h) => !gone.has(h[0])); e.hitSpheres = e.hit.map(() => new THREE.Vector3());
+    for (const k in J) if (J[k] && inside.has(J[k])) J[k] = new THREE.Group();     // animation writes now go nowhere
+    e.severed = e.severed || {}; e.severed[key] = true;
+    if ((key === 'armL' || key === 'foreL') && J.shieldG) this._breakShield(e);
+    return true;
+  }
+  // a head that bursts: bone, meat and a big upward spray, and a spurting neck
+  _burstHead(e, dir) {
+    const J = e.J, h = J.headG; if (!h || !h.parent) return;
+    const eff = this.ctx.effects, ink = this._bloodInk(e);
+    h.getWorldPosition(_v3); _v3.y += 0.25 * e.T.scale;
+    const stump = this._capStump(e, h, 1, 0.11, 0.08); h.parent.remove(h); J.headG = new THREE.Group();
+    eff.gibs(_v3, dir, 10, 1.1, e.T.scale * 0.75); eff.blood(_v3, _v.copy(dir).add(_up).normalize(), 3, { ink });
+    eff.stumpSpurt(stump, new THREE.Vector3(0, 1, 0), 3.2, 110, ink);
+    e.hit = e.hit.filter((x) => x[0] !== 'head'); e.hitSpheres = e.hit.map(() => new THREE.Vector3());
+  }
+  // blown apart: every part off, a shower of meat, and a lake underneath
+  _blowApart(e, dir) {
+    const eff = this.ctx.effects, ink = this._bloodInk(e);
+    for (const k of ['headG', 'armL', 'armR', 'legL', 'legR', 'torso']) this._sever(e, k, _v.copy(dir).add(_v2.set(rand(-0.8, 0.8), rand(0, 0.8), rand(-0.8, 0.8))).normalize(), 1.7);
+    eff.gibs(e.center, dir, 16, 1.5, e.T.scale); eff.blood(e.center, dir, 3.5, { ink }); eff.bloodPool(e.body.pos, rand(2.4, 3.2) * e.T.scale, ink);
+  }
+  // The sword and blasts take limbs by chance (the sword often); guns take them by wearing a limb
+  // down (see damage), so you can choose what to shoot off.
+  _maybeSever(e, amount, info, dir) {
+    if (!this._isHumanoid(e) || e.T.boss) return;
+    const src = info.source; let key = null;
+    if (src === 'katana' && Math.random() < 0.45) key = choose(['armL', 'armR', 'armR', 'foreL', 'foreR', 'legL', 'legR']);
+    else if ((src === 'blast' || src === 'deflect') && Math.random() < 0.45) key = choose(['armL', 'armR', 'legL', 'legR']);
+    if (key) this._limbLost(e, key, dir);
+  }
+  // A limb comes off a living enemy, and what it loses changes how it fights: an arm ruins its aim,
+  // the weapon arm makes it fumble a spare into the other hand and shoot worse still, both arms send
+  // it charging in, and legs slow it down and throw its aim off as it hobbles.
+  _limbLost(e, key, dir) {
+    if (e.severed && (e.severed[key] || e.severed[key.replace('fore', 'arm').replace('shin', 'leg')])) return;
+    if (!this._sever(e, key, dir, 0.8, true)) return;
+    audio.gib(e.center); e.hp -= e.maxHp * 0.1; e.flinch = 1;
+    this.ctx.game.addScore(35, 'Dismembered');
+    const sv = e.severed, gone = (side) => sv['arm' + side] || sv['fore' + side];
+    if (/^(arm|fore)/.test(key)) {
+      if (gone('L') && gone('R')) this._disarm(e);
+      else if (key.endsWith('R')) this._offhand(e);
+      else e.aimMul = (e.aimMul || 1) * 2.6;
+    } else { e.legs = (e.legs ?? 2) - 1; e.cripple = e.legs <= 0 ? 0.22 : 0.45; e.aimMul = (e.aimMul || 1) * 1.5; }
+    if (e.hp > 0 && e.state !== 'stunned') { e.state = 'stunned'; e.t = 0; e.stunDur = 0.6; }
+  }
+  // the weapon hand is gone: a spare comes out in the other hand, held badly
+  _offhand(e) {
+    const T = e.T; if (T.weapon === 'blade' || T.weapon === 'bomb' || T.weapon === 'boss') return;
+    const fl = e.J.foreL; if (!fl || !fl.parent) { this._disarm(e); return; }
+    const gun = new THREE.Group(); gun.position.set(0, -0.29, 0.07); fl.add(gun); buildWeaponProp(gun, e.gear, e.solid, T);
+    const tip = new THREE.Object3D(); tip.position.set(0, 0.05, 0.78); gun.add(tip); e.tip = tip; e.J.gun = gun;
+    e.aimMul = (e.aimMul || 1) * 4; e.T = Object.assign({}, T, { cool: [T.cool[0] * 1.4, T.cool[1] * 1.4] });
+    if (e.laser) this._hideLaser(e);
+  }
+  // no arms left: it drops everything and comes at you to bite and kick
+  _disarm(e) {
+    if (e.T.weapon === 'blade' || e.T.weapon === 'bomb' || e.T.weapon === 'boss') return;
+    this._removeLaser(e);
+    e.T = Object.assign({}, e.T, { weapon: 'blade', lunge: 2.6, reach: 2.5, standoff: 1.6, cool: [1.1, 1.7], dmg: Math.max(9, (e.T.dmg || 6) * 1.4), stationary: false });
   }
   _breakShield(e) {
     const g = e.J.shieldG; if (!g || !g.parent) return; g.updateWorldMatrix(true, false); this.ctx.scene.attach(g);
     this.ctx.effects.debris(g, g.position, new THREE.Vector3(rand(-3, 3), 4, rand(-3, 3)), new THREE.Vector3(rand(-6, 6), rand(-6, 6), rand(-6, 6)), { radius: 0.4, blood: false, life: 8 });
-    e.hit = e.hit.filter((h) => h[0] !== 'shield'); e.hitSpheres = e.hit.map(() => new THREE.Vector3()); e.J.shieldG = null; audio.shieldHit(e.center); this.ctx.game.addScore(40, '护盾击碎');
+    e.hit = e.hit.filter((h) => h[0] !== 'shield'); e.hitSpheres = e.hit.map(() => new THREE.Vector3()); e.J.shieldG = null; audio.shieldHit(e.center); this.ctx.game.addScore(40, 'Shield shattered');
   }
   kill(e, info) {
     e.alive = false; e.state = 'dead'; e.deadT = 0; this.alive--; e.body.vel.set(0, 0, 0); this._removeLaser(e);
+    // the hit flash is turned off by the living update, which the dead no longer get: end it here
+    e.flashT = 0; e.shockT = 0; if (e.flashOn) { setFill(e.mat, false); e.flashOn = false; } e.diedAt = performance.now();
+    if (info.source === 'flame' || info.source === 'storm' || e.burnT > 0) { this._char(e); e.burnT = 0; }
     const eff = this.ctx.effects, scene = this.ctx.scene; const inkC = e.T.ink === INK.BLACK ? INK.BLACK : INK.RED;
     if (e.face) { e.face.eyes.visible = false; e.face.xeyes.visible = true; }
     const dir = (info.dir || _d.set(0, 0.5, 0)).clone().normalize();
@@ -339,31 +604,51 @@ export class EnemyManager {
     if (e.T.flying) {
       e.root.updateWorldMatrix(true, false); scene.attach(e.root); e.rootDetached = true;
       eff.debris(e.root, e.root.position, dir.clone().multiplyScalar(4).add(_v.set(rand(-2, 2), 1, rand(-2, 2))), new THREE.Vector3(rand(-9, 9), rand(-9, 9), rand(-9, 9)), { radius: 0.5, blood: true, life: 8 });
-      eff.blood(e.center, dir, 1); if (this.onKill) this.onKill(e, info, true); return;
+      eff.blood(e.center, dir, 2, { ink: this._bloodInk(e) }); eff.gibs(e.center, dir, 5, 1, 0.8); if (this.onKill) this.onKill(e, info, true); return;
     }
-    const over = -e.hp > e.maxHp * 0.35 || info.source === 'katana' || info.crit || info.source === 'deflect' || info.source === 'blast';
-    const detach = (obj, extraVel, radius) => { if (!obj || !obj.parent) return; obj.updateWorldMatrix(true, false); scene.attach(obj); _v.copy(dir).multiplyScalar(rand(3, 7)).add(extraVel); _v.y += rand(2, 5); eff.debris(obj, obj.position, _v, new THREE.Vector3(rand(-8, 8), rand(-8, 8), rand(-8, 8)), { radius, blood: true, life: rand(7, 10) }); };
-    if (over) {
-      audio.gib(e.center); const J = e.J;
-      if (info.crit || ((info.source === 'katana' || info.source === 'focus') && Math.random() < 0.35)) { detach(J.headG, _v2.set(rand(-2, 2), 3, rand(-2, 2)), 0.25); eff.fountain(e.parts.torso.getWorldPosition(new THREE.Vector3()).add(_v2.set(0, 0.35, 0)), _up, 0.9, inkC); }
-      if (info.source === 'katana' || info.source === 'focus') {
+    const src = info.source, melee = src === 'katana' || src === 'focus', ink = this._bloodInk(e), J = e.J;
+    // burnt and electrocuted bodies drop whole (charred); everything else can come apart
+    const over = src !== 'flame' && src !== 'storm' && (-e.hp > e.maxHp * 0.25 || melee || info.crit || src === 'deflect' || src === 'blast' || src === 'sniper' || src === 'shotgun' || src === 'cleave');
+    const detach = (obj, extraVel, radius) => { if (!obj || !obj.parent) return; obj.updateWorldMatrix(true, false); scene.attach(obj); _v.copy(dir).multiplyScalar(rand(3, 7)).add(extraVel); _v.y += rand(2, 5); eff.debris(obj, obj.position, _v, new THREE.Vector3(rand(-8, 8), rand(-8, 8), rand(-8, 8)), { radius, blood: false, life: rand(14, 20) }); };
+    if (over && this._isHumanoid(e)) {
+      audio.gib(e.center);
+      const limbs = () => ['armL', 'armR', 'legL', 'legR'].filter((k) => J[k] && J[k].parent);
+      if (src === 'cleave') { this._sever(e, 'torso', dir, 1.6); this._sever(e, choose(['armL', 'armR']), dir.clone().negate(), 1.2); eff.blood(e.center, _up, 3.5, { ink }); eff.gibs(e.center, dir, 6, 1.2, e.T.scale); }
+      else if (src === 'blast' || -e.hp > e.maxHp * 1.1 || (src === 'shotgun' && -e.hp > e.maxHp * 0.45)) this._blowApart(e, dir);
+      else if (src === 'focus') { this._sever(e, 'headG', dir, 1.3); const l = limbs(); if (l.length) this._sever(e, choose(l), dir, 1.2); }
+      else if (melee) {
         const r = Math.random();
-        if (r < 0.4) detach(J.armR, _v2.set(rand(-3, 3), 2, rand(-3, 3)), 0.12); else if (r < 0.7) detach(J.armL, _v2.set(rand(-3, 3), 2, rand(-3, 3)), 0.12);
-        else { detach(J.torso, _v2.set(rand(-2, 2), 2, rand(-2, 2)), 0.3); eff.fountain(e.parts.hips.getWorldPosition(new THREE.Vector3()), _up, 0.7, inkC); }
-      } else if (info.source === 'deflect' || info.source === 'blast' || -e.hp > e.maxHp * 0.6) {
-        const limbs = [J.armL, J.armR, J.legL, J.legR, J.torso]; const k = e.T.boss ? 5 : randInt(1, 2);
-        for (let i = 0; i < k && limbs.length; i++) { const o = limbs.splice(randInt(0, limbs.length - 1), 1)[0]; detach(o, _v2.set(rand(-3, 3), 2, rand(-3, 3)), 0.15); }
+        if (r < 0.35 || info.crit) this._sever(e, 'headG', dir, 1.2);
+        else if (r < 0.65) this._sever(e, 'torso', dir, 1.0);
+        else { const l = limbs(); if (l.length) this._sever(e, choose(l), dir, 1.1); if (Math.random() < 0.5) { const l2 = limbs(); if (l2.length) this._sever(e, choose(l2), dir, 1.1); } }
+      }
+      else if (info.crit) this._burstHead(e, dir);
+      else {
+        // a big overkill or a heavy bolt: take the limb it hit if it was one, otherwise one or two
+        const hitLimb = /^(arm|fore|leg|shin)[LR]$/.test(info.part || '') ? info.part.replace('fore', 'arm').replace('shin', 'leg') : null;
+        if (hitLimb && J[hitLimb] && J[hitLimb].parent) this._sever(e, hitLimb, dir, 1.2);
+        else { const k = randInt(1, 2); for (let n = 0; n < k; n++) { const l = limbs(); if (l.length) this._sever(e, choose(l), dir, 1.1); } }
+        if (src === 'sniper') eff.gibs(e.center, dir, 5, 1.2, e.T.scale * 0.8);
       }
     }
+    if (e.T.boss) {
+      // a boss goes out in a storm of meat
+      eff.gibs(e.center, dir, 30, 2.0, e.T.scale * 0.6); eff.blood(e.center, dir, 5, { ink });
+      if (this._isHumanoid(e)) for (const k of ['headG', 'armL', 'armR']) this._sever(e, k, dir, 1.8);
+    }
     e.topple = { axis: Math.random() < 0.5 ? 'x' : 'z', sign: dir.z > 0 || Math.random() < 0.5 ? 1 : -1, t: 0 };
-    eff.bloodPool(e.body.pos, rand(1.1, 1.8) * (e.T.boss ? 2.5 : 1), inkC); eff.blood(e.center, dir, 1.2, { ink: inkC });
-    if (Math.random() < 0.6 && e.J.gun && e.J.gun.parent) detach(e.J.gun, _v2.set(rand(-2, 2), 2, rand(-2, 2)), 0.08);
-    if (e.J.shieldG) this._breakShield(e);
+    eff.bloodPool(e.body.pos, rand(1.6, 2.6) * (e.T.boss ? 2.5 : 1), ink); eff.blood(e.center, dir, 1.6, { ink });
+    if (Math.random() < 0.6 && J.gun && J.gun.parent) detach(J.gun, _v2.set(rand(-2, 2), 2, rand(-2, 2)), 0.08);
+    if (J.shieldG) this._breakShield(e);
     if (e.T.boss) { eff.explosion(e.center, 6, INK.BLACK); audio.explosion(e.center); if (this.onBoss) this.onBoss(e); }
+    // close kills spray the screen
+    const P = this.ctx.player; if (over && P && P.alive && this.ctx.hud.screenBlood) { const dd = P.eye.distanceTo(e.center); if (dd < 4) this.ctx.hud.screenBlood(clamp(1.3 - dd / 4, 0.3, 1)); }
     if (this.onKill) this.onKill(e, info, over);
   }
   _explodeBomber(e, scale = 1) {
     const T = e.T; const c = e.center.clone(); this.ctx.effects.explosion(c, T.blast * scale, INK.BLACK); audio.explosion(c);
+    if (!this.mirror && this.ctx.destroy) this.ctx.destroy(c, T.blast * scale * 0.5, { push: 10 });
+    this.ctx.effects.gibs(c, _up, 7, 1.3, 0.7); this.ctx.effects.blood(c, _up, 2, { ink: INK.BLACK });
     for (const P of this.targets()) { const d = P.center.distanceTo(c); if (P.alive && d < T.blast * scale) { P.takeDamage(T.dmg * this.mods.damage * Math.sqrt(1 - d / (T.blast * scale)), c); P.knockback(_v.subVectors(P.center, c).normalize(), 7); } }
     this.blastEnemies(c, T.blast * scale, 70, e);
     if (e.alive) { e.alive = false; e.state = 'dead'; this.alive--; if (this.onKill) this.onKill(e, { source: 'blast', dir: _up.clone() }, true); }
@@ -392,7 +677,7 @@ export class EnemyManager {
         else if (P.alive) this._think(e, dt, pp, pc, P); else this._wander(e, dt);
         e.body.vel.y -= 24 * dt; world.moveBody(e.body, dt);
       }
-      if (e.body.pos.y < -6) { this.kill(e, { source: 'fall', dir: _up.clone() }); continue; }
+      if (e.body.pos.y < -10) { this.kill(e, { source: 'fall', dir: _up.clone() }); continue; }
       e.yaw = angleLerp(e.yaw, e.yawT, 1 - Math.exp(-10 * dt));
       e.root.position.copy(e.body.pos); e.root.rotation.y = e.yaw;
       // never let a body occupy the same space as the player
@@ -406,10 +691,16 @@ export class EnemyManager {
         }
       }
       if (e.T.flying) this._animateFlyer(e, dt); else this._animate(e, dt, pc);
+      this._statusTick(e, dt);
+      // open stumps keep pumping weaker spurts for as long as it lives
+      if (e.stumps) for (const st of e.stumps) { st.t -= dt; if (st.t <= 0 && st.obj.parent) { st.t = rand(1.2, 2.2); this.ctx.effects.stumpSpurt(st.obj, st.axis, 1.0, 35, this._bloodInk(e)); } }
+      // the wounded leave a trail
+      if (e.hp < e.maxHp * 0.75 && !e.T.boss) { e.bleedT = (e.bleedT ?? 0) - dt; if (e.bleedT <= 0) { e.bleedT = rand(0.08, 0.3) * (e.hp / e.maxHp + 0.2); _v3.copy(e.center); _v3.x += rand(-0.15, 0.15); _v3.z += rand(-0.15, 0.15); this.ctx.effects.drip(_v3, 1 - e.hp / e.maxHp); } }
       this._syncHit(e);
     }
     this._separate(dt); this.projectiles.update(dt);
-    for (let i = this.enemies.length - 1; i >= 0; i--) { const e = this.enemies[i]; if (!e.alive && e.deadT > 9) { this._removeLaser(e); if (!e.rootDetached) this.ctx.scene.remove(e.root); this.enemies.splice(i, 1); } }
+    this._limitBodies();
+    for (let i = this.enemies.length - 1; i >= 0; i--) { const e = this.enemies[i]; if (!e.alive && (e.gone || (e.rootDetached && e.deadT > 1.5))) { this._removeLaser(e); if (!e.rootDetached) this.ctx.scene.remove(e.root); this.enemies.splice(i, 1); } }
   }
   // --- network mirror ---
   // Compact per-enemy state the host sends every few frames; clients ease toward it.
@@ -449,15 +740,27 @@ export class EnemyManager {
       this._syncHit(e);
     }
     this.projectiles.update(dt);
-    for (let i = this.enemies.length - 1; i >= 0; i--) { const e = this.enemies[i]; if (!e.alive && e.deadT > 9) { this._removeLaser(e); if (!e.rootDetached) this.ctx.scene.remove(e.root); this.byId.delete(e.id); this.enemies.splice(i, 1); } }
+    this._limitBodies();
+    for (let i = this.enemies.length - 1; i >= 0; i--) { const e = this.enemies[i]; if (!e.alive && (e.gone || (e.rootDetached && e.deadT > 1.5))) { this._removeLaser(e); if (!e.rootDetached) this.ctx.scene.remove(e.root); this.byId.delete(e.id); this.enemies.splice(i, 1); } }
   }
   // the host tells us someone died; run the gore without touching scores
   killMirror(id, info) { const e = this.byId.get(id); if (!e || !e.alive) return; const cb = this.onKill; this.onKill = null; this.kill(e, { ...info, dir: info.dir ? new THREE.Vector3().fromArray(info.dir) : _up.clone(), point: info.point ? new THREE.Vector3().fromArray(info.point) : e.center.clone() }); this.onKill = cb; }
   _syncHit(e) { e.root.updateMatrixWorld(true); for (let i = 0; i < e.hit.length; i++) e.hitSpheres[i].setFromMatrixPosition(e.parts[e.hit[i][0]].matrixWorld); e.center.setFromMatrixPosition(e.parts.torso.matrixWorld); }
+  // bodies stay where they fell; only once more than ten lie about does the oldest fade away
+  _limitBodies() {
+    const bodies = this.enemies.filter((e) => !e.alive && !e.rootDetached && !e.fading);
+    if (bodies.length <= 10) return;
+    bodies.sort((a, b) => (a.diedAt || 0) - (b.diedAt || 0));
+    for (let k = 0; k < bodies.length - 10; k++) { bodies[k].fading = true; bodies[k].fadeT = 0; }
+  }
   _updateDead(e, dt) {
-    e.deadT += dt; const tp = e.topple; if (!tp || e.rootDetached) return;
+    e.deadT += dt;
+    // a body lying over a chasm drops into the void
+    if (!e.rootDetached && this.ctx.world.holes.length && (e.falling || this.ctx.world.inHole(e.body.pos, 0.2))) { e.falling = true; e.fallV = (e.fallV || 0) + 22 * dt; e.body.pos.y -= e.fallV * dt; e.root.position.y = e.body.pos.y; if (e.body.pos.y < -40) e.gone = true; }
+    if (e.smolderT > 0 && !e.rootDetached && this.ctx.spellfx) { e.smolderT -= dt; if (Math.random() < dt * 9 * Math.min(1, e.smolderT / 3)) { _v3.copy(e.body.pos); _v3.x += rand(-0.5, 0.5); _v3.z += rand(-0.5, 0.5); _v3.y += 0.3; this.ctx.spellfx.smoke.spawn(_v3, { dark: 1, size: rand(0.12, 0.22), rise: 1.6, life: rand(1.2, 2.2), hot: Math.random() < 0.3 ? 0.15 : 0 }); } }
+    if (e.fading && !e.rootDetached) { e.fadeT += dt; e.root.scale.setScalar(Math.max(0.001, (1 - e.fadeT / 0.7) * e.T.scale)); if (e.fadeT >= 0.7) e.gone = true; }
+    const tp = e.topple; if (!tp || e.rootDetached) return;
     if (tp.t < 1) { tp.t = Math.min(1, tp.t + dt * 2.2); const a = tp.sign * (Math.PI / 2) * (1 - Math.pow(1 - tp.t, 2)); if (tp.axis === 'x') e.J.hips.parent.rotation.x = a; else e.J.hips.parent.rotation.z = a; }
-    if (e.deadT > 8.3) e.root.scale.setScalar(Math.max(0.001, (9 - e.deadT) / 0.7 * e.T.scale));
     e.root.rotation.y = e.yaw;
   }
   _separate(dt) {
@@ -470,7 +773,7 @@ export class EnemyManager {
   _steer(e, dt, gx, gz, speed, accel) {
     const b = e.body; let dx = gx - b.pos.x, dz = gz - b.pos.z; const l = Math.hypot(dx, dz);
     if (l < 1e-4) { b.vel.x = damp(b.vel.x, 0, 8, dt); b.vel.z = damp(b.vel.z, 0, 8, dt); return; }
-    dx /= l; dz /= l; const a = (b.onGround ? accel : accel * 0.3) * dt; speed *= this.mods.speed;
+    dx /= l; dz /= l; const a = (b.onGround ? accel : accel * 0.3) * dt; speed *= this.mods.speed * (e.cripple ?? 1);
     b.vel.x += clamp(dx * speed - b.vel.x, -a, a); b.vel.z += clamp(dz * speed - b.vel.z, -a, a); e.yawT = Math.atan2(dx, dz);
   }
   _groundAhead(e, dx, dz) { _v.set(e.body.pos.x + dx * 0.9, e.body.pos.y + 0.5, e.body.pos.z + dz * 0.9); return this.ctx.world.raycast(_v, _d.set(0, -1, 0), 3.5) !== null; }
@@ -720,6 +1023,8 @@ export class EnemyManager {
       // where the beam is pointing - so if you keep moving once you see it, it misses.
       if (!e.aimPoint) { e.aimPoint = pc.clone(); }
       else e.aimPoint.lerp(pc, 1 - Math.exp(-2.6 * dt));
+      // a maimed archer can't hold the line steady
+      if ((e.aimMul || 1) > 1) { const k = (e.aimMul - 1) * 0.9 * dt * 8; e.aimPoint.x += rand(-k, k); e.aimPoint.y += rand(-k, k); e.aimPoint.z += rand(-k, k); }
       this._showLaser(e, muzzle, e.aimPoint, clamp(e.aimT / T.aimTime, 0, 1));
       if (e.aimT > T.aimTime * 0.5 && !e.aimWarned) { e.aimWarned = true; audio.sniperAim(e.center); }
       if (e.aimT >= T.aimTime) {
@@ -751,7 +1056,7 @@ export class EnemyManager {
   _hideLaser(e) { if (e.laser) e.laser.visible = false; }
   _removeLaser(e) { if (e.laser) { this.ctx.scene.remove(e.laser); e.laser.geometry.dispose(); e.laser = null; } }
   _fireOne(e, muzzle, pc, spread, speed, dmg, thick, P = this.ctx.player) { _d.subVectors(pc, muzzle); _d.y += rand(-0.2, 0.3); _d.normalize();
-    const sp = spread * (1 + P.speed * 0.06); _d.x += rand(-sp, sp); _d.y += rand(-sp, sp); _d.z += rand(-sp, sp); _d.normalize();
+    const sp = spread * (1 + P.speed * 0.06) * (e.aimMul || 1) + ((e.aimMul || 1) > 1 ? 0.02 * (e.aimMul - 1) : 0); _d.x += rand(-sp, sp); _d.y += rand(-sp, sp); _d.z += rand(-sp, sp); _d.normalize();
     this.projectiles.fire(muzzle, _d, speed, dmg * this.mods.damage, e, INK.RED, thick); this.ctx.effects.strokeBurst(muzzle, INK.ORANGE, 4, 4, { life: 0.07, size: 0.03 });
   }
   _animateFlyer(e, dt) {
@@ -795,6 +1100,9 @@ export class EnemyManager {
       J.torso.rotation.x = -0.22 * w + e.flinch * 0.4; J.torso.rotation.y = -0.35 * aim; J.torso.rotation.z = Math.sin(e.phase) * 0.05 * w;
     }
     J.hips.position.y = 0.86 + Math.abs(c) * 0.07 * w + (b.onGround ? 0 : -0.05);
+    // one leg gone: a lurching hobble; both gone: dragging itself along on its hands
+    if (e.legs === 1) { J.hips.position.y -= 0.18 + Math.abs(s) * 0.1 * w; J.torso.rotation.z += Math.sin(e.phase) * 0.25 * w; }
+    else if (e.legs !== undefined && e.legs <= 0) { J.hips.position.y = 0.22; J.torso.rotation.x = 1.25; J.armL.rotation.x = -2.6 + s * 0.7 * w; J.armR.rotation.x = -2.6 - s * 0.7 * w; }
     _v.subVectors(pc, e.center); const yawTo = Math.atan2(_v.x, _v.z); J.headG.rotation.y = clamp(wrapAngle(yawTo - e.yaw) - (J.torso.rotation.y || 0), -1.1, 1.1);
     J.headG.rotation.x = clamp(-Math.atan2(_v.y, Math.hypot(_v.x, _v.z)), -0.6, 0.6) * 0.8; J.headG.rotation.z = Math.sin(e.phase * 0.5) * 0.06 * w;
     if (e.state === 'stunned') { J.torso.rotation.x = 0.6; J.armL.rotation.x = -2.5; J.armR.rotation.x = -2.5; J.legL.rotation.x = -0.8; J.legR.rotation.x = 0.9; }

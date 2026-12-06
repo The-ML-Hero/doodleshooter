@@ -14,6 +14,8 @@ class Sfx {
     this.comp = ctx.createDynamicsCompressor(); this.comp.threshold.value = -16; this.comp.ratio.value = 5;
     this.master = ctx.createGain(); this.master.gain.value = this.volume;
     this.master.connect(this.comp); this.comp.connect(ctx.destination);
+    // a bus that skips the compressor, for sounds that must cut through everything else
+    this.direct = ctx.createGain(); this.direct.gain.value = this.volume; this.direct.connect(ctx.destination);
     const len = ctx.sampleRate * 2; this.noiseBuf = ctx.createBuffer(1, len, ctx.sampleRate);
     const d = this.noiseBuf.getChannelData(0); for (let i = 0; i < len; i++) d[i] = Math.random() * 2 - 1;
   }
@@ -56,25 +58,175 @@ class Sfx {
     this.noise({ dur: 0.06, gain: 0.45, type: 'highpass', freq: 2800 });
     this.tone({ freq: 160, freqEnd: 40, dur: 0.15, gain: 0.6, type: 'triangle' });
   }
-  // another player's gun, heard from where they stand: a bit hotter than a bot's so it cuts through
+  // ---------- spells ----------
+  // a held sound: a source through a filter into a gain we can fade; one per name
+  _loop(name, on, make) {
+    if (!this.ctx) return; this._loops = this._loops || {};
+    const cur = this._loops[name];
+    if (on && !cur) { const L = make(this.ctx); L.g.gain.setValueAtTime(0.0001, this.ctx.currentTime); L.g.gain.setTargetAtTime(L.level, this.ctx.currentTime, 0.05); this._loops[name] = L; }
+    else if (!on && cur) { this._loops[name] = null; cur.g.gain.setTargetAtTime(0.0001, this.ctx.currentTime, 0.08); for (const n of cur.stop) try { n.stop(this.ctx.currentTime + 0.5); } catch (e) { /* already stopped */ } }
+  }
+  _noiseSrc(ctx) { const src = ctx.createBufferSource(); src.buffer = this.noiseBuf; src.loop = true; src.start(0, Math.random() * 1.5); return src; }
+  // Dragon's Breath: a roaring rush of flame with a low rumble under it
+  flameLoop(on) {
+    this._loop('flame', on, (ctx) => {
+      const n = this._noiseSrc(ctx), f = ctx.createBiquadFilter(); f.type = 'lowpass'; f.frequency.value = 900; f.Q.value = 0.8;
+      const lfo = ctx.createOscillator(), lg = ctx.createGain(); lfo.frequency.value = 7; lg.gain.value = 300; lfo.connect(lg); lg.connect(f.frequency); lfo.start();
+      const n2 = this._noiseSrc(ctx), f2 = ctx.createBiquadFilter(); f2.type = 'bandpass'; f2.frequency.value = 2600; f2.Q.value = 0.7; const g2 = ctx.createGain(); g2.gain.value = 0.25;
+      const o = ctx.createOscillator(); o.type = 'sawtooth'; o.frequency.value = 48; const og = ctx.createGain(); og.gain.value = 0.18;
+      const g = ctx.createGain(); n.connect(f); f.connect(g); n2.connect(f2); f2.connect(g2); g2.connect(g); o.connect(og); og.connect(g); o.start(); g.connect(this.master);
+      return { g, level: 0.55, stop: [n, n2, o, lfo] };
+    });
+  }
+  // Storm Rod: an electric buzz with crackles laid over it (zapCrackle)
+  zapLoop(on) {
+    this._loop('zap', on, (ctx) => {
+      const o = ctx.createOscillator(); o.type = 'sawtooth'; o.frequency.value = 92; const o2 = ctx.createOscillator(); o2.type = 'square'; o2.frequency.value = 184.7;
+      const f = ctx.createBiquadFilter(); f.type = 'bandpass'; f.frequency.value = 1400; f.Q.value = 0.9;
+      const lfo = ctx.createOscillator(), lg = ctx.createGain(); lfo.frequency.value = 23; lg.gain.value = 700; lfo.connect(lg); lg.connect(f.frequency); lfo.start();
+      const n = this._noiseSrc(ctx), nf = ctx.createBiquadFilter(); nf.type = 'highpass'; nf.frequency.value = 4000; const ng = ctx.createGain(); ng.gain.value = 0.35;
+      const g = ctx.createGain(); o.connect(f); o2.connect(f); f.connect(g); n.connect(nf); nf.connect(ng); ng.connect(g); o.start(); o2.start(); g.connect(this.master);
+      return { g, level: 0.22, stop: [o, o2, n, lfo] };
+    });
+  }
+  zapCrackle(pos) { this.noise({ dur: rand(0.02, 0.06), gain: rand(0.3, 0.6), type: 'highpass', freq: rand(1500, 4000), pos }); if (Math.random() < 0.3) this.tone({ freq: rand(800, 2400), freqEnd: 200, dur: 0.05, gain: 0.12, type: 'square', pos }); }
+  // Void Orb: a hum that climbs as it charges, a whoomp on the throw, a sucking well, a deep blast
+  voidCharge(on) {
+    this._loop('void', on, (ctx) => {
+      const o = ctx.createOscillator(); o.type = 'sine'; o.frequency.value = 70; const o2 = ctx.createOscillator(); o2.type = 'triangle'; o2.frequency.value = 140.8;
+      const n = this._noiseSrc(ctx), nf = ctx.createBiquadFilter(); nf.type = 'bandpass'; nf.frequency.value = 600; nf.Q.value = 3; const ng = ctx.createGain(); ng.gain.value = 0.3;
+      const g = ctx.createGain(); o.connect(g); o2.connect(g); n.connect(nf); nf.connect(ng); ng.connect(g); o.start(); o2.start(); g.connect(this.master);
+      this._voidOsc = [o, o2, nf]; return { g, level: 0.3, stop: [o, o2, n] };
+    });
+  }
+  voidChargeLevel(k) { if (!this._voidOsc || !this.ctx) return; const t = this.ctx.currentTime; this._voidOsc[0].frequency.setTargetAtTime(70 + k * 160, t, 0.05); this._voidOsc[1].frequency.setTargetAtTime(140.8 + k * 330, t, 0.05); this._voidOsc[2].frequency.setTargetAtTime(600 + k * 2400, t, 0.05); }
+  voidLaunch() { this.tone({ freq: 380, freqEnd: 60, dur: 0.35, gain: 0.45, type: 'sine' }); this.noise({ dur: 0.3, gain: 0.4, type: 'bandpass', freq: 3000, freqEnd: 400, q: 1.2 }); }
+  voidWell(pos) { this.noise({ dur: 1.2, gain: 0.6, type: 'bandpass', freq: 200, freqEnd: 2400, q: 2, pos, attack: 0.6 }); this.tone({ freq: 50, freqEnd: 120, dur: 1.2, gain: 0.5, type: 'sawtooth', pos, attack: 0.5 }); }
+  voidBlast(pos) { this.noise({ dur: 1.0, gain: 1.0, type: 'lowpass', freq: 1400, freqEnd: 50, pos }); this.tone({ freq: 90, freqEnd: 22, dur: 0.9, gain: 0.9, type: 'sine', pos }); this.tone({ freq: 1600, freqEnd: 120, dur: 0.5, gain: 0.2, type: 'sawtooth', pos }); }
+  // Runeblade: a ringing shimmer as the crescent leaves the blade
+  runeWave() { this.noise({ dur: 0.25, gain: 0.35, type: 'bandpass', freq: 2500, freqEnd: 900, q: 2 }); for (const f of [1320, 1980]) this.tone({ freq: f, freqEnd: f * 0.8, dur: 0.3, gain: 0.07, type: 'sine' }); }
+  // the Void Slash: a rising tear, a ringing blade, then the world splitting with a deep boom and rumble
+  voidCleave() {
+    this.noise({ dur: 0.5, gain: 0.8, type: 'bandpass', freq: 400, freqEnd: 6000, q: 1.5 });
+    for (const f of [880, 1320, 1760, 2640]) this.tone({ freq: f, freqEnd: f * 0.7, dur: 1.4, gain: 0.08, type: 'sine', delay: 0.05 });
+    this.tone({ freq: 70, freqEnd: 18, dur: 1.0, gain: 1.0, type: 'sine', delay: 0.12 }); this.noise({ dur: 1.0, gain: 0.9, type: 'lowpass', freq: 600, freqEnd: 40, delay: 0.12 });
+    this.tone({ freq: 140, freqEnd: 30, dur: 1.6, gain: 0.5, type: 'sawtooth', delay: 0.15 });
+  }
+  // after the cut opens: a thin whine that climbs and swells for about a second, warning of the
+  // detonation (it cuts off the instant everything goes)
+  // It goes out on its own bus (no compressor) while everything else is ducked to a hush, so it is
+  // clearly heard over the roar of the cut.
+  voidWhine(dur = 1.05) {
+    if (!this.ctx) return; const ctx = this.ctx, t = ctx.currentTime, g = this.master.gain;
+    g.cancelScheduledValues(t); g.setValueAtTime(g.value, t); g.linearRampToValueAtTime(this.volume * 0.3, t + 0.3);
+    g.setValueAtTime(this.volume * 0.3, t + dur - 0.02); g.linearRampToValueAtTime(this.volume, t + dur + 0.04);
+    const a = dur * 0.96, out = this.direct;
+    this.tone({ freq: 1400, freqEnd: 5600, dur, gain: 0.42, type: 'sine', attack: a, out });
+    this.tone({ freq: 1436, freqEnd: 5740, dur, gain: 0.26, type: 'sine', attack: a, out });       // beats against the first: a shimmer
+    this.tone({ freq: 2800, freqEnd: 11200, dur, gain: 0.1, type: 'sine', attack: a, out });
+    this.tone({ freq: 700, freqEnd: 2800, dur, gain: 0.12, type: 'triangle', attack: a, out });
+  }
+  // the line detonates: a crushing low blast, then a high ringing left in the ears
+  voidDetonate() {
+    this.tone({ freq: 55, freqEnd: 16, dur: 2.8, gain: 1.0, type: 'sine' }); this.noise({ dur: 3.2, gain: 1.0, type: 'lowpass', freq: 1400, freqEnd: 40 });
+    this.tone({ freq: 110, freqEnd: 28, dur: 1.8, gain: 0.6, type: 'sawtooth' });
+    this.tone({ freq: 6800, dur: 3.5, gain: 0.07, type: 'sine', attack: 0.08, delay: 0.15 }); this.tone({ freq: 7150, dur: 3.0, gain: 0.04, type: 'sine', attack: 0.1, delay: 0.15 });
+  }
+  // ---------- domain ----------
+  // the opening: a swelling chord over a heartbeat
+  domainOpen() {
+    for (const [f, d] of [[110, 0], [164.8, 0.1], [220, 0.2], [329.6, 0.3], [440, 0.4]]) this.tone({ freq: f, dur: 2.2, gain: 0.08, type: 'sine', attack: 0.8, delay: d });
+    for (let i = 0; i < 3; i++) { this.tone({ freq: 55, dur: 0.18, gain: 0.5, type: 'sine', delay: i * 0.34 }); this.tone({ freq: 48, dur: 0.15, gain: 0.35, type: 'sine', delay: i * 0.34 + 0.15 }); }
+  }
+  // the blast as it unfolds: a deep boom, a rush of air and a ringing bell
+  domainBlast() {
+    this.tone({ freq: 60, freqEnd: 20, dur: 2.6, gain: 1.0, type: 'sine' }); this.noise({ dur: 2.2, gain: 0.8, type: 'lowpass', freq: 2000, freqEnd: 60 });
+    this.noise({ dur: 1.4, gain: 0.5, type: 'bandpass', freq: 300, freqEnd: 5000, q: 1 });
+    for (const f of [523.3, 784, 1046.5, 1568]) this.tone({ freq: f, dur: 3.5, gain: 0.07, type: 'sine', delay: 0.05 });
+  }
+  // a drone held for as long as the domain stands
+  domainHum(on) {
+    this._loop('domain', on, (ctx) => {
+      const g = ctx.createGain(); const os = [55, 82.4, 110.2, 164.9].map((f, i) => { const o = ctx.createOscillator(); o.type = i % 2 ? 'triangle' : 'sine'; o.frequency.value = f; const og = ctx.createGain(); og.gain.value = 0.25 / (i + 1); o.connect(og); og.connect(g); o.start(); return o; });
+      const lfo = ctx.createOscillator(), lg = ctx.createGain(); lfo.frequency.value = 0.25; lg.gain.value = 0.04; lfo.connect(lg); lg.connect(g.gain); lfo.start();
+      g.connect(this.master); return { g, level: 0.16, stop: [...os, lfo] };
+    });
+  }
+  domainClose() { this.tone({ freq: 440, freqEnd: 55, dur: 1.4, gain: 0.25, type: 'sine' }); this.noise({ dur: 1.2, gain: 0.5, type: 'bandpass', freq: 4000, freqEnd: 200, q: 1 }); }
+  // a lightning strike from the sky: the crack, then rolling thunder
+  skyStrike(pos) { this.noise({ dur: 0.08, gain: 0.9, type: 'highpass', freq: 2500, pos }); this.tone({ freq: 120, freqEnd: 30, dur: 0.9, gain: 0.7, type: 'sawtooth', pos }); this.noise({ dur: 1.6, gain: 0.6, type: 'lowpass', freq: 500, freqEnd: 60, pos, delay: 0.05 }); }
+  meteorFall(pos) { this.noise({ dur: 0.55, gain: 0.35, type: 'bandpass', freq: 3000, freqEnd: 300, q: 1.5, pos }); }
+  bladeRain(pos) { this.noise({ dur: 0.2, gain: 0.3, type: 'bandpass', freq: 4000, freqEnd: 1500, q: 3, pos }); this.tone({ freq: 1800, freqEnd: 1200, dur: 0.25, gain: 0.06, type: 'sine', pos }); }
+  // rushing air while flying (k 0..1 = how fast)
+  wind(k) { this.noise({ dur: 0.32, gain: 0.05 + 0.32 * k * k, type: 'bandpass', freq: 300 + 900 * k, q: 0.7 }); }
+  // stone giving way: a gritty rumble and clatter, bigger for bigger holes (k 0..1)
+  crumble(pos, k = 0.5) {
+    this.noise({ dur: 0.6 + k, gain: 0.45 + 0.4 * k, type: 'lowpass', freq: 700, freqEnd: 90, pos });
+    for (let i = 0; i < 4 + k * 8; i++) this.noise({ dur: 0.05, gain: 0.25, type: 'bandpass', freq: rand(800, 2400), q: 2, pos, delay: rand(0.05, 0.6 + k) });
+  }
+  // a falling piece hits the ground: a deep impact, a roar of rubble, a long settling rumble
+  crash(pos, k = 0.5) {
+    this.tone({ freq: 70, freqEnd: 25, dur: 0.6 + k, gain: 0.6 + 0.4 * k, type: 'sine', pos });
+    this.noise({ dur: 1.0 + k * 1.5, gain: 0.7 + 0.3 * k, type: 'lowpass', freq: 1200, freqEnd: 70, pos });
+    for (let i = 0; i < 6 + k * 14; i++) this.noise({ dur: 0.06, gain: 0.3, type: 'bandpass', freq: rand(600, 3000), q: 2, pos, delay: rand(0.05, 1.2 + k) });
+  }
+  // a spell cast by someone else in a match
+  remoteSpell(kind, pos) { if (kind === 'void') { this.tone({ freq: 380, freqEnd: 60, dur: 0.35, gain: 0.35, type: 'sine', pos }); } else if (kind === 'wave') { this.noise({ dur: 0.25, gain: 0.35, type: 'bandpass', freq: 2500, freqEnd: 900, q: 2, pos }); } else if (kind === 'storm') this.zapCrackle(pos); else this.noise({ dur: 0.12, gain: 0.25, type: 'lowpass', freq: 900, pos }); }
+  // ---------- medieval arms: a staff that sings, a wand that roars, crossbows and bows that twang ----------
+  // arcane staff: a bright two-tone zap with a shimmer on top
+  arcaneBolt(pos = null) {
+    const f = rand(700, 820);
+    this.tone({ freq: f * 2, freqEnd: f * 0.6, dur: 0.14, gain: 0.22, type: 'square', pos });
+    this.tone({ freq: f * 3.01, freqEnd: f, dur: 0.1, gain: 0.08, type: 'sine', pos });
+    this.noise({ dur: 0.09, gain: 0.3, type: 'bandpass', freq: 3200, freqEnd: 900, q: 1.5, pos });
+    this.tone({ freq: 140, freqEnd: 60, dur: 0.08, gain: 0.25, type: 'triangle', pos });
+  }
+  // a fresh vial clicks in and the crystal hums back up
+  manaRecharge() {
+    this.tone({ freq: 1500, freqEnd: 1100, dur: 0.05, gain: 0.12, type: 'square' });
+    this.tone({ freq: 300, freqEnd: 1200, dur: 0.9, gain: 0.1, type: 'sine', delay: 0.25 });
+    this.tone({ freq: 450, freqEnd: 1800, dur: 0.9, gain: 0.05, type: 'triangle', delay: 0.25 });
+    [880, 1108, 1318].forEach((f, i) => this.tone({ freq: f, dur: 0.12, gain: 0.08, type: 'triangle', delay: 1.15 + i * 0.05 }));
+  }
+  // fire wand: a whoosh and a deep roar of flame
+  fireBlast(pos = null) {
+    this.noise({ dur: 0.45, gain: 0.9, type: 'lowpass', freq: 2400, freqEnd: 180, pos });
+    this.noise({ dur: 0.25, gain: 0.35, type: 'bandpass', freq: 900, freqEnd: 3000, q: 0.8, pos });
+    this.tone({ freq: 100, freqEnd: 35, dur: 0.35, gain: 0.6, type: 'sawtooth', pos });
+  }
+  // heavy crossbow: the latch, a thick string slap and the bolt hissing away
+  crossbowFire(pos = null) {
+    this.noise({ dur: 0.03, gain: 0.5, type: 'highpass', freq: 3500, pos });
+    this.tone({ freq: 160, freqEnd: 70, dur: 0.22, gain: 0.7, type: 'triangle', pos });
+    this.tone({ freq: 95, freqEnd: 88, dur: 0.35, gain: 0.25, type: 'sawtooth', pos });
+    this.noise({ dur: 0.4, gain: 0.35, type: 'bandpass', freq: 2600, freqEnd: 700, q: 2, pos, delay: 0.02 });
+  }
+  // the windlass ratchets the string back and a bolt drops onto the rail
+  boltLoad() { for (let i = 0; i < 7; i++) this.noise({ dur: 0.025, gain: 0.25, type: 'bandpass', freq: 2400 - i * 120, q: 3, delay: 0.2 + i * 0.16 }); this.noise({ dur: 0.07, gain: 0.35, type: 'lowpass', freq: 900, delay: 1.5 }); this.tone({ freq: 600, freqEnd: 420, dur: 0.06, gain: 0.12, type: 'triangle', delay: 1.75 }); }
+  // another player's weapon, heard from where they stand: a bit hotter than a bot's so it cuts through
   remoteShot(kind, pos) {
-    if (kind === 'shotgun') { this.noise({ dur: 0.32, gain: 1.0, type: 'lowpass', freq: 1600, freqEnd: 150, pos }); this.tone({ freq: 95, freqEnd: 30, dur: 0.26, gain: 0.7, type: 'triangle', pos }); }
-    else if (kind === 'sniper') { this.noise({ dur: 0.4, gain: 1.0, type: 'bandpass', freq: 750, freqEnd: 120, q: 0.5, pos }); this.tone({ freq: 420, freqEnd: 50, dur: 0.32, gain: 0.5, type: 'sawtooth', pos }); }
-    else { this.noise({ dur: 0.16, gain: 0.85, type: 'bandpass', freq: rand(1000, 1500), freqEnd: 220, q: 0.8, pos }); this.noise({ dur: 0.05, gain: 0.4, type: 'highpass', freq: 2600, pos }); this.tone({ freq: 200, freqEnd: 50, dur: 0.12, gain: 0.45, type: 'square', pos }); }
+    if (kind === 'shotgun') this.fireBlast(pos);
+    else if (kind === 'sniper') this.crossbowFire(pos);
+    else this.arcaneBolt(pos);
   }
+  // goblin shortbow: a light twang and a quick zip
   enemyShot(pos) {
-    this.noise({ dur: 0.14, gain: 0.5, type: 'bandpass', freq: rand(900, 1500), freqEnd: 200, q: 0.8, pos });
-    this.tone({ freq: 220, freqEnd: 60, dur: 0.1, gain: 0.3, type: 'square', pos });
+    this.tone({ freq: rand(300, 360), freqEnd: 180, dur: 0.12, gain: 0.3, type: 'triangle', pos });
+    this.noise({ dur: 0.12, gain: 0.25, type: 'bandpass', freq: 3000, freqEnd: 1200, q: 2, pos });
   }
+  // the ogre's arbalest: a heavy clack and a flight of bolts
   shotgun(pos) {
-    this.noise({ dur: 0.3, gain: 0.7, type: 'lowpass', freq: 1500, freqEnd: 150, pos });
-    this.tone({ freq: 90, freqEnd: 30, dur: 0.25, gain: 0.5, type: 'triangle', pos });
+    this.tone({ freq: 120, freqEnd: 55, dur: 0.25, gain: 0.55, type: 'triangle', pos });
+    this.noise({ dur: 0.35, gain: 0.5, type: 'bandpass', freq: 2200, freqEnd: 600, q: 1, pos });
   }
+  // a longbow released at full draw
   sniperShot(pos) {
-    this.noise({ dur: 0.35, gain: 0.7, type: 'bandpass', freq: 700, freqEnd: 120, q: 0.5, pos });
-    this.tone({ freq: 400, freqEnd: 50, dur: 0.3, gain: 0.35, type: 'sawtooth', pos });
+    this.tone({ freq: 220, freqEnd: 110, dur: 0.3, gain: 0.45, type: 'triangle', pos });
+    this.tone({ freq: 440, freqEnd: 330, dur: 0.18, gain: 0.12, type: 'sine', pos });
+    this.noise({ dur: 0.45, gain: 0.35, type: 'bandpass', freq: 3200, freqEnd: 800, q: 2.5, pos });
   }
-  sniperAim(pos) { this.tone({ freq: 1800, dur: 0.12, gain: 0.12, type: 'sine', pos }); }
+  // a longbow being drawn: the creak of the stave
+  sniperAim(pos) { this.noise({ dur: 0.5, gain: 0.18, type: 'bandpass', freq: 500, freqEnd: 900, q: 6, pos }); this.tone({ freq: 1800, dur: 0.1, gain: 0.08, type: 'sine', pos }); }
   empty() { this.noise({ dur: 0.03, gain: 0.3, type: 'highpass', freq: 3000 }); }
   winded() { this.tone({ freq: 220, freqEnd: 140, dur: 0.14, gain: 0.1, type: 'triangle' }); }
   reload() {
@@ -83,8 +235,9 @@ class Sfx {
     this.noise({ dur: 0.05, gain: 0.4, type: 'highpass', freq: 2000, delay: 0.9 });
     this.tone({ freq: 900, freqEnd: 500, dur: 0.06, gain: 0.15, type: 'square', delay: 1.25 });
   }
-  katanaSwing() { this.noise({ dur: 0.2, gain: 0.35, type: 'bandpass', freq: 500, freqEnd: 3000, q: 1.5 }); }
+  katanaSwing() { this.noise({ dur: 0.22, gain: 0.38, type: 'bandpass', freq: 400, freqEnd: 2600, q: 1.5 }); }
   katanaHit() {
+    this.tone({ freq: 2400, freqEnd: 2200, dur: 0.18, gain: 0.06, type: 'sine' });
     this.noise({ dur: 0.14, gain: 0.6, type: 'lowpass', freq: 900, freqEnd: 200 });
     this.noise({ dur: 0.1, gain: 0.35, type: 'bandpass', freq: 2500, q: 0.6 });
     this.tone({ freq: 180, freqEnd: 70, dur: 0.12, gain: 0.4, type: 'triangle' });
@@ -151,8 +304,10 @@ class Sfx {
   }
   focusIn() { this.tone({ freq: 1200, freqEnd: 420, dur: 0.45, gain: 0.3, type: 'sine' }); this.noise({ dur: 0.35, gain: 0.2, type: 'bandpass', freq: 2400, freqEnd: 500, q: 1.2 }); }
   focusSlash() { this.noise({ dur: 0.3, gain: 0.55, type: 'bandpass', freq: 600, freqEnd: 4000, q: 1.2 }); this.tone({ freq: 180, freqEnd: 60, dur: 0.3, gain: 0.55, type: 'triangle' }); for (const f of [1600, 2400]) this.tone({ freq: f, freqEnd: f * 0.6, dur: 0.35, gain: 0.14, type: 'sine', delay: 0.04 }); }
-  pump() { this.noise({ dur: 0.05, gain: 0.35, type: 'bandpass', freq: 1500, q: 1.5 }); this.noise({ dur: 0.06, gain: 0.35, type: 'bandpass', freq: 900, q: 1.5, delay: 0.09 }); }
-  shell() { this.noise({ dur: 0.04, gain: 0.3, type: 'highpass', freq: 2500 }); this.tone({ freq: 1400, freqEnd: 900, dur: 0.05, gain: 0.08, type: 'square' }); }
+  // the fire wand's collar stoked back, or the crossbow crank turned: a short ratchet
+  pump() { for (let i = 0; i < 3; i++) this.noise({ dur: 0.03, gain: 0.3, type: 'bandpass', freq: 1800 - i * 200, q: 3, delay: i * 0.05 }); this.tone({ freq: 220, freqEnd: 330, dur: 0.12, gain: 0.08, type: 'triangle', delay: 0.04 }); }
+  // one rune charge fed into the fire wand (also the knock of a bouncing fireball)
+  shell() { this.noise({ dur: 0.05, gain: 0.25, type: 'lowpass', freq: 1400 }); this.tone({ freq: 660, freqEnd: 990, dur: 0.07, gain: 0.08, type: 'triangle' }); }
   cylinder() { this.noise({ dur: 0.05, gain: 0.3, type: 'highpass', freq: 2000 }); this.tone({ freq: 700, freqEnd: 400, dur: 0.12, gain: 0.1, type: 'square', delay: 0.05 }); this.noise({ dur: 0.06, gain: 0.35, type: 'highpass', freq: 1800, delay: 1.6 }); }
   explosion(pos) { this.noise({ dur: 0.7, gain: 0.9, type: 'lowpass', freq: 900, freqEnd: 60, pos }); this.tone({ freq: 80, freqEnd: 25, dur: 0.6, gain: 0.7, type: 'triangle', pos }); this.noise({ dur: 0.15, gain: 0.4, type: 'bandpass', freq: 3000, q: 0.7, pos }); }
   fuse(pos) { this.noise({ dur: 0.12, gain: 0.25, type: 'highpass', freq: 5000, pos }); }
@@ -174,6 +329,7 @@ class Sfx {
   setTune(key) { if (this._tuneKey === key) return; this._tuneKey = key; if (this._mus) { this._mus.step = 0; this._mus.next = this.ctx.currentTime + 0.1; } }
   _musicTick() {
     if (this._tuneKey === 'mexico') return this._mariachiTick();
+    if (this._tuneKey === 'castle') return this._jigTick();
     const ctx = this.ctx, m = this._mus; if (!m) return; const I = this._intensity || 0; const out = this.musicGain;
     const bpm = 156, step = 60 / bpm / 4; const midi = (n) => 440 * Math.pow(2, (n - 69) / 12);
     // a throttled tab can fall far behind; skip forward rather than replaying every missed note
@@ -230,6 +386,33 @@ class Sfx {
       if (sb % 2 === 0) this._noiseAt(t, sb === 0 ? 0.05 : 0.03, sb === 0 ? 0.13 : 0.07, 'highpass', 6500, out);
       if (I > 0.45 && (sb === 6 || sb === 10)) this._noiseAt(t, 0.07, 0.16, 'bandpass', 1900, out);
       if (bar === T.bars - 1 && sb >= 8) this._noiseAt(t, 0.06, 0.1 + (sb - 8) * 0.04, 'bandpass', 1600 + (sb - 8) * 300, out);
+      m.next += step; m.step++;
+    }
+  }
+  // Doodle Castle: a jig in D dorian, 6/8 (twelve sixteenths a bar). A recorder lead with a fifth-up
+  // harmony on the second half, a lute plucking the chord, a drone under everything and a tabor.
+  _jigTick() {
+    const ctx = this.ctx, m = this._mus; if (!m) return; const I = this._intensity || 0; const out = this.musicGain;
+    const T = JIG, step = 60 / T.bpm / 4; const midi = (n) => 440 * Math.pow(2, (n - 69) / 12);
+    if (m.next < ctx.currentTime - 0.8) m.next = ctx.currentTime + 0.05;
+    while (m.next < ctx.currentTime + 0.7) {
+      const t = m.next, i = m.step % T.length, bar = Math.floor(i / 12), sb = i % 12; const chord = T.chord[bar], root = chord[0]; const n = T.lead[i];
+      if (n > 0) {
+        const dur = T.len[i] * step * 0.92;
+        this.tone({ freq: midi(n), dur, gain: 0.09, type: 'triangle', at: t, out, attack: 0.02 });
+        this.tone({ freq: midi(n) * 2, dur: dur * 0.8, gain: 0.025, type: 'sine', at: t, out, attack: 0.02 });
+        if (T.harm[bar]) this.tone({ freq: midi(n - 5), dur: dur * 0.9, gain: 0.04, type: 'square', at: t, out });
+      }
+      // the drone: a low root and fifth, held a bar at a time
+      if (sb === 0) { this.tone({ freq: midi(T.drone - 24), dur: step * 12.5, gain: 0.07, type: 'sawtooth', at: t, out, attack: 0.08 }); this.tone({ freq: midi(T.drone - 17), dur: step * 12.5, gain: 0.04, type: 'sawtooth', at: t, out, attack: 0.08 }); }
+      // the lute: bass on the beat, then the chord picked across the bar
+      if (sb === 0 || sb === 6) this.tone({ freq: midi(root - 12), dur: step * 3, gain: 0.14, type: 'triangle', at: t, out, attack: 0.003 });
+      if (sb === 2 || sb === 4 || sb === 8 || sb === 10) { const tones = [root, root + chord[1], root + 7, root + 12]; this.tone({ freq: midi(tones[(sb / 2) % 4]), dur: step * 1.8, gain: 0.05, type: 'square', at: t, out, attack: 0.002 }); }
+      // the tabor: a thump on each dotted beat, a rattle on the off-beats when the fight heats up
+      if (sb === 0 || sb === 6) this.tone({ freq: 130, freqEnd: 60, dur: 0.12, gain: sb === 0 ? 0.32 : 0.22, type: 'sine', at: t, out });
+      if (sb === 3 || sb === 9) this._noiseAt(t, 0.06, 0.08 + I * 0.08, 'bandpass', 1500, out);
+      if (I > 0.4 && sb % 2 === 1) this._noiseAt(t, 0.02, 0.04, 'highpass', 7000, out);
+      if (bar === T.bars - 1 && sb >= 6) this._noiseAt(t, 0.05, 0.08 + (sb - 6) * 0.03, 'bandpass', 1400 + (sb - 6) * 250, out);
       m.next += step; m.step++;
     }
   }
@@ -318,4 +501,18 @@ MEXICO.bars = MEXICO.chord.length; MEXICO.length = MEXICO.bars * 12;
 // the harmony trumpet sits a diatonic third under the lead (G major)
 const G_SCALE = [7, 9, 11, 0, 2, 4, 6];
 function thirdBelow(n) { const pc = ((n % 12) + 12) % 12; let k = G_SCALE.indexOf(pc); if (k < 0) return n - 4; k = (k + 5) % 7; let m = n - 1; while (((m % 12) + 12) % 12 !== G_SCALE[k]) m--; return m; }
+// ---------- Doodle Castle: a sixteen-bar jig in D dorian, two eight-bar strains ----------
+const Dm = [62, 3], Cj = [60, 4], Fj = [65, 4], Gj = [67, 4], Am_ = [69, 3];
+const JIG_BARS = [
+  N(74, 2, 69, 1, 74, 2, 77, 1, 76, 2, 74, 1, 72, 2, 69, 1),   N(72, 2, 67, 1, 72, 2, 76, 1, 74, 2, 72, 1, 71, 2, 67, 1),   // A strain: Dm · C
+  N(74, 2, 69, 1, 74, 2, 77, 1, 81, 2, 79, 1, 77, 2, 76, 1),   N(74, 3, 72, 3, 74, 6),                                     // Dm · Dm: lands
+  N(77, 2, 76, 1, 77, 2, 81, 1, 79, 2, 77, 1, 76, 2, 72, 1),   N(79, 2, 77, 1, 76, 2, 74, 1, 72, 2, 71, 1, 72, 2, 74, 1),   // F · G
+  N(76, 2, 74, 1, 72, 2, 69, 1, 72, 2, 74, 1, 76, 2, 77, 1),   N(74, 3, 69, 3, 74, 6),                                     // Am · Dm
+  N(81, 2, 79, 1, 81, 2, 84, 1, 81, 2, 79, 1, 77, 2, 76, 1),   N(79, 2, 76, 1, 79, 2, 84, 1, 79, 2, 76, 1, 74, 2, 72, 1),   // B strain, an octave up: Dm · C
+  N(77, 2, 81, 1, 84, 2, 81, 1, 77, 2, 81, 1, 84, 2, 86, 1),   N(84, 2, 81, 1, 79, 2, 76, 1, 79, 6),                       // F · C
+  N(81, 2, 77, 1, 74, 2, 77, 1, 81, 2, 84, 1, 86, 3),          N(84, 2, 83, 1, 81, 2, 79, 1, 77, 2, 76, 1, 74, 2, 72, 1),   // Dm · G
+  N(74, 2, 76, 1, 77, 2, 79, 1, 81, 2, 79, 1, 77, 2, 76, 1),   N(74, 6, 69, 3, 0, 3),                                      // Am · Dm: the end of the tune
+];
+const JIG = { lead: JIG_BARS.flatMap((b) => b.notes), len: JIG_BARS.flatMap((b) => b.lens), bpm: 128, drone: 62, chord: [Dm, Cj, Dm, Dm, Fj, Gj, Am_, Dm, Dm, Cj, Fj, Cj, Dm, Gj, Am_, Dm], harm: [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1] };
+JIG.bars = JIG.chord.length; JIG.length = JIG.bars * 12;
 export const audio = new Sfx();

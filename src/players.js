@@ -8,7 +8,7 @@ import { buildHumanoid, buildWeaponProp } from './enemies.js';
 import { clamp, damp, angleLerp, wrapAngle } from './util.js';
 
 const _v = new THREE.Vector3(), _v2 = new THREE.Vector3(), _up = new THREE.Vector3(0, 1, 0);
-const WEAPON_KINDS = ['rifle', 'shotgun', 'sniper', 'blade'];
+const WEAPON_KINDS = ['dragon', 'storm', 'voidhand', 'sword'];
 const HIT = [['head', 0.3], ['torso', 0.33], ['hips', 0.2], ['armL', 0.11], ['armR', 0.11], ['foreL', 0.1], ['foreR', 0.1], ['legL', 0.13], ['legR', 0.13], ['shinL', 0.11], ['shinR', 0.11]];
 
 // what a player broadcasts about itself, ~20 times a second:
@@ -31,7 +31,7 @@ export class RemotePlayer {
     this.yaw = 0; this.pitch = 0; this.crouching = false; this.sliding = false; this.blocking = false; this.aiming = false; this.firing = false;
     this.snapA = null; this.snapB = null; this.phase = 0; this.walk = 0; this.flashT = 0; this.deadT = 0; this.kills = 0; this.deaths = 0; this.score = 0;
     this.mat = makeInkMaterial({ ink, shadeScale: 0, shadeBias: 1 }); this.solid = makeInkMaterial({ ink: INK.BLACK, fill: true, side: THREE.DoubleSide });
-    this.T = { weapon: 'rifle', scale: 1.0, hat: 'cap', build: { bodyW: 1, headS: 1, limbR: 0.033 }, blockRadius: 0 };
+    this.T = { weapon: 'dragon', scale: 1.0, hat: 'knight', gear: INK.STEEL, build: { bodyW: 1, headS: 1, limbR: 0.033 }, blockRadius: 0 };
     this.hit = HIT; this.hitSpheres = HIT.map(() => new THREE.Vector3()); this.vel = new THREE.Vector3(); this.grappling = false; this.gPoint = new THREE.Vector3();
     this._buildModel();
     // the grapple rope: a thin line from the hand to wherever the hook is
@@ -61,7 +61,7 @@ export class RemotePlayer {
     this.root.updateWorldMatrix(true, false); scene.attach(this.root);
     _v.copy(d).multiplyScalar(5 + Math.random() * 3); _v.y += 3.5 + Math.random() * 2; _v.addScaledVector(this.vel, 0.4);
     eff.debris(this.root, this.root.position, _v, new THREE.Vector3((Math.random() - 0.5) * 9, (Math.random() - 0.5) * 6, (Math.random() - 0.5) * 9), { radius: 0.55, blood: true, life: 8 });
-    eff.blood(this.center, d, 1.3); eff.bloodPool(this.body.pos, 1.2 + Math.random() * 0.6, INK.RED);
+    eff.blood(this.center, d, 1.3); eff.bloodPool(this.body.pos, 1.6 + Math.random() * 0.8, INK.BLOOD); eff.gibs(this.center, d || new THREE.Vector3(0, 1, 0), 6, 1, 0.9);
     this.root = null;
   }
   get isBlocking() { return this.blocking; }
@@ -69,7 +69,7 @@ export class RemotePlayer {
   setWeapon(i) {
     if (i === this.weaponIndex && this.J.gun.children.length) return; this.weaponIndex = i;
     const gun = this.J.gun; while (gun.children.length) gun.remove(gun.children[0]);
-    buildWeaponProp(gun, this.mat, this.solid, { weapon: WEAPON_KINDS[i] || 'rifle' });
+    buildWeaponProp(gun, this.mat, this.solid, { weapon: WEAPON_KINDS[i] || 'dragon' });
   }
   push(snap, t) {
     if (!snap) return;

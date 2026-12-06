@@ -4,21 +4,24 @@ export class HUD {
     this.root = root;
     root.innerHTML = `
       <div class="scope" id="scope"><div class="mask"></div><div class="ring"></div><div class="cx"></div><div class="cy"></div><div class="dot"></div></div>
-      <div class="focus-meter" id="focusmeter"><div class="fm-label">太刀</div><div class="fm-tube"><div class="fm-fill" id="fmfill"></div><i class="fm-f1"></i><i class="fm-f2"></i><i class="fm-f3"></i></div><div class="fm-ready" id="fmready">拔刀就绪</div></div>
+      <div class="focus-meter" id="focusmeter"><div class="fm-label">Longsword</div><div class="fm-tube"><div class="fm-fill" id="fmfill"></div><i class="fm-f1"></i><i class="fm-f2"></i><i class="fm-f3"></i></div><div class="fm-ready" id="fmready">Focus ready</div></div>
       <div class="focus-mark" id="focusmark"><i></i><i></i><i></i><i></i></div>
       <div class="crosshair" id="crosshair"><i class="ch-t"></i><i class="ch-b"></i><i class="ch-l"></i><i class="ch-r"></i><i class="ch-dot"></i></div>
       <div class="grapple-ret" id="gret"></div><div class="gstam" id="gstam" hidden><i id="gstamfill"></i></div>
       <div class="hitmarker" id="hitmarker"><i></i><i></i></div>
       <div class="dmg-ind" id="dmg"></div>
-      <div class="hud-tl"><div class="score">分数 <b id="score">0</b></div><div class="combo" id="combo"></div></div>
-      <div class="hud-tr"><div class="wave">波次 <b id="wave">1</b></div><div class="modifier" id="modifier"></div><div class="left"><b id="left">0</b> 个敌人待消灭</div><div class="timer" id="timer"></div><div class="pvpscore" id="pvpscore" hidden></div></div><div class="board" id="board" hidden></div>
+      <div class="gore" id="gore"></div>
+      <div class="cinema" id="cinema"><i></i><i></i></div><div class="dtitle" id="dtitle"><b></b><span></span></div>
+      <div class="dbar" id="dbar" hidden><span>Domain</span><div class="dtrack"><i id="dfill"></i></div><em id="dsec"></em></div>
+      <div class="hud-tl"><div class="score">Score <b id="score">0</b></div><div class="combo" id="combo"></div></div>
+      <div class="hud-tr"><div class="wave">Wave <b id="wave">1</b></div><div class="modifier" id="modifier"></div><div class="left"><b id="left">0</b> enemies left</div><div class="timer" id="timer"></div><div class="pvpscore" id="pvpscore" hidden></div></div><div class="board" id="board" hidden></div>
       <div class="bossbar" id="bossbar"><div class="bossname" id="bossname"></div><div class="bar big"><div class="fill red" id="bossfill"></div></div></div>
       <div class="hud-bl">
-        <div class="health"><span>生命</span><div class="bar"><div class="fill" id="hpfill"></div></div><span id="hpnum">100</span></div>
-        <div class="ammo"><b id="mag">30</b><span id="reserve">/120</span><span class="reloading" id="reloading"></span><span class="nades" id="nades" title="手雷"></span></div>
+        <div class="health"><span>Health</span><div class="bar"><div class="fill" id="hpfill"></div></div><span id="hpnum">100</span></div>
+        <div class="ammo"><b id="mag">30</b><span id="reserve">/120</span><span class="reloading" id="reloading"></span><span class="nades" id="nades" title="Fireballs"></span></div>
         <div class="tally" id="tally"></div>
       </div>
-      <div class="hud-br"><div class="slots" id="slots"></div><div class="weapon" id="weapon">步枪</div><div class="hint" id="hint"></div></div>
+      <div class="hud-br"><div class="slots" id="slots"></div><div class="weapon" id="weapon">Dragon's Breath</div><div class="hint" id="hint"></div></div>
       <div class="tip" id="tip"></div>
       <div class="message"><div class="msg-main" id="msg"></div><div class="msg-sub" id="msgsub"></div></div>
       <div class="killfeed" id="killfeed"></div>
@@ -29,7 +32,7 @@ export class HUD {
     this.el.screen.addEventListener('click', () => { if (this.onScreenClick) this.onScreenClick(); });
   }
   // katana charge gauge: fills with katana kills, catches fire when a focus slash is ready
-  setFocusMeter(show, frac, ready, label = '太刀') {
+  setFocusMeter(show, frac, ready, label = 'Longsword') {
     const m = this.el.focusmeter;
     if (show !== this._fmShow) { this._fmShow = show; m.classList.toggle('on', show); }
     if (!show) return;
@@ -56,8 +59,13 @@ export class HUD {
   grappleTarget(state) { this.el.gret.className = 'grapple-ret' + (state === 1 ? ' on' : state === 2 ? ' on attached' : ''); }
   hitmarker(kill = false, crit = false) { const h = this.el.hitmarker; h.className = 'hitmarker' + (kill ? ' kill' : '') + (crit ? ' crit' : ''); void h.offsetWidth; h.classList.add('show'); }
   setAmmo(mag, reserve, magSize, reloading = false) {
-    this.el.mag.textContent = mag; this.el.reserve.textContent = '/' + reserve; this.el.reloading.textContent = reloading ? ' 换弹中…' : '';
+    this.el.mag.textContent = mag; this.el.reserve.textContent = '/' + reserve; this.el.reloading.textContent = reloading ? ' reloading…' : '';
     if (mag !== this._lastTally) { this._lastTally = mag; let s = ''; for (let i = 0; i < Math.min(mag, 40); i++) s += '<i></i>'; this.el.tally.innerHTML = s; }
+  }
+  // a spell's mana: the number, and pips for how full it is
+  setMana(mana, max) {
+    this.el.mag.textContent = Math.floor(mana); this.el.reserve.textContent = '/' + max; this.el.reloading.textContent = '';
+    const n = Math.round(mana / max * 20); if (n !== this._lastTally) { this._lastTally = n; let s = ''; for (let i = 0; i < n; i++) s += '<i></i>'; this.el.tally.innerHTML = s; }
   }
   setKatana() { this.el.mag.textContent = '∞'; this.el.reserve.textContent = ''; this.el.reloading.textContent = ''; if (this._lastTally !== -1) { this.el.tally.innerHTML = ''; this._lastTally = -1; } }
   setSlots(slots) {
@@ -70,7 +78,7 @@ export class HUD {
   setWave(n, left) { this.el.wave.textContent = n; this.el.left.textContent = left; }
   setModifier(text) { this.el.modifier.textContent = text || ''; }
   setTimer(text) { this.el.timer.textContent = text || ''; }
-  setScore(score, combo) { this.el.score.textContent = score; this.el.combo.textContent = combo > 1 ? '连击 x' + combo : ''; }
+  setScore(score, combo) { this.el.score.textContent = score; this.el.combo.textContent = combo > 1 ? 'Combo x' + combo : ''; }
   setWeapon(name, hint) { this.el.weapon.textContent = name; this.el.hint.textContent = hint || ''; }
   setBoss(name, frac) { if (frac == null) { this.el.bossbar.classList.remove('show'); return; } this.el.bossbar.classList.add('show'); this.el.bossname.textContent = name; this.el.bossfill.style.width = (Math.max(0, frac) * 100).toFixed(1) + '%'; }
   tip(text, dur = 5) { this.el.tip.innerHTML = text; this.el.tip.classList.add('show'); this._tipT = dur; }
@@ -78,6 +86,30 @@ export class HUD {
   kill(text, pts) {
     const d = document.createElement('div'); d.innerHTML = pts > 0 ? `${text} <span class="pts">+${pts}</span>` : text; this.el.killfeed.appendChild(d);
     setTimeout(() => d.remove(), 1700); while (this.el.killfeed.children.length > 6) this.el.killfeed.firstChild.remove();
+  }
+  // blood thrown onto the screen by a close kill: a few splats with runs, which slide and fade
+  screenBlood(amount = 1) {
+    const box = this.root.querySelector('#gore'); if (!box) return;
+    const n = Math.round(2 + amount * 5);
+    for (let i = 0; i < n; i++) {
+      const d = document.createElement('i'); const sz = (40 + Math.random() * 150) * (0.55 + amount * 0.5);
+      const edge = Math.random() < 0.7; const x = edge ? (Math.random() < 0.5 ? Math.random() * 30 : 70 + Math.random() * 30) : 25 + Math.random() * 50;
+      d.style.cssText = `left:${x}%;top:${Math.random() * 85}%;width:${sz}px;height:${sz * (0.7 + Math.random() * 0.6)}px;--run:${40 + Math.random() * 160}px;--rot:${Math.random() * 40 - 20}deg;animation-duration:${2.2 + Math.random() * 1.6}s`;
+      box.appendChild(d); setTimeout(() => d.remove(), 4000);
+    }
+    while (box.children.length > 30) box.firstChild.remove();
+  }
+  // cutscene letterbox bars
+  cinema(on) { const c = this.root.querySelector('#cinema'); if (c) c.classList.toggle('on', on); this.root.classList.toggle('incinema', on); }
+  // a big calligraphy title card with a subtitle under it
+  title(main, sub, dur = 2.5) {
+    const t = this.root.querySelector('#dtitle'); if (!t) return; t.querySelector('b').textContent = main; t.querySelector('span').textContent = sub || '';
+    t.classList.remove('show'); void t.offsetWidth; t.classList.add('show'); clearTimeout(this._titleT); this._titleT = setTimeout(() => t.classList.remove('show'), dur * 1000);
+  }
+  // the domain's remaining time (null hides it)
+  setDomain(frac, secs) {
+    const b = this.root.querySelector('#dbar'); if (!b) return; if (frac == null) { b.hidden = true; return; }
+    b.hidden = false; b.querySelector('#dfill').style.width = (Math.max(0, frac) * 100).toFixed(1) + '%'; b.querySelector('#dsec').textContent = secs + 's';
   }
   damageFrom(angle) { const i = document.createElement('i'); i.style.transform = `rotate(${(angle * 180 / Math.PI).toFixed(1)}deg)`; this.el.dmg.appendChild(i); setTimeout(() => i.remove(), 1000); }
   showScreen(html) { this.el.panel.innerHTML = html; this.el.screen.classList.add('show'); }
@@ -89,32 +121,36 @@ export class HUD {
   }
 }
 
-export const KB_KEYS = { fire: 'LMB', aim: 'RMB', block: 'RMB', jump: 'Space', sprint: 'Shift', slide: 'C', dash: 'C', grapple: 'Q', melee: 'F', reload: 'R', grenade: 'G', focus: '左右键同按（或 X）', next: '滚轮', pause: 'Esc', confirm: 'Space', score: 'Tab' };
+export const KB_KEYS = { fire: 'LMB', aim: 'RMB', block: 'RMB', jump: 'Space', sprint: 'Shift', slide: 'C', dash: 'C', grapple: 'Q', melee: 'F', reload: 'R', grenade: 'G', focus: 'LMB + RMB (or X)', next: 'Wheel', pause: 'Esc', confirm: 'Space', score: 'Tab' };
 export const PAD_KEYS = { fire: 'R2', aim: 'L2', block: 'L2', jump: '✕', sprint: 'L3', slide: '○', dash: '○', grapple: 'L1', melee: 'R1', reload: '□', grenade: 'R3', focus: 'L2 + R2', next: '△', pause: 'Options', confirm: '✕', score: 'Create' };
 export const CONTROLS_HTML = `
 <div class="cols">
-  <div><div class="colhead">鼠标 + 键盘</div>
-    <div><b>WASD</b> 移动 &nbsp; <b>鼠标</b> 视角 &nbsp; <b>Shift</b> 疾跑</div>
-    <div><b>LMB</b> 开火 / 挥砍 &nbsp; <b>RMB</b> 开镜瞄准 / 格挡</div>
-    <div><b>Space</b> 跳跃（在墙上再按 = 蹬墙跳）</div>
-    <div>空中再按 <b>Space</b> = 二段跳</div>
-    <div><b>C / Ctrl</b> 地面滑铲 · 空中冲刺</div>
-    <div><b>Q / E</b> 抓钩：点按摆荡，长按收绳，跳跃起飞</div>
-    <div><b>F</b> 太刀快速挥砍 &nbsp; <b>R</b> 换弹 &nbsp; <b>M</b> 音乐</div>
-    <div><b>G</b> 手雷 · 按住可扔得更远</div>
-    <div><b>Tab</b> 计分板（联机） &nbsp; <b>Esc</b> 暂停</div>
-    <div><b>左右键同按</b> 能量满后施展冲刺斩</div>
-    <div><b>1-4 / 滚轮</b> 步枪 · 霰弹枪 · 狙击枪 · 太刀</div>
+  <div><div class="colhead">Mouse + Keyboard</div>
+    <div><b>WASD</b> move &nbsp; <b>Mouse</b> look &nbsp; <b>Shift</b> sprint</div>
+    <div><b>LMB</b> cast (hold) / swing &nbsp; <b>RMB</b> raise sword to block</div>
+    <div><b>Space</b> jump (again on a wall = wall jump)</div>
+    <div><b>Space</b> again in the air = double jump</div>
+    <div><b>Z</b> or <b>Space</b> twice in the air = fly (<b>W</b> thrust · <b>Shift</b> boost · <b>S</b> brake · you fly where you look)</div>
+    <div><b>C</b> slide on the ground · dash in the air</div>
+    <div><b>Q / E</b> grapple: tap to swing, hold to reel in, jump to launch</div>
+    <div><b>F</b> quick Runeblade swing &nbsp; <b>M</b> music &nbsp; mana refills on its own</div>
+    <div>Runeblade: <b>hold LMB 5 seconds</b> for the Void Slash</div>
+    <div><b>G</b> fireball · hold to throw further</div>
+    <div><b>Tab</b> scoreboard (online) &nbsp; <b>Esc</b> pause</div>
+    <div><b>Left Alt + Right Alt</b> Domain Expansion · every weapon awakens</div>
+    <div><b>LMB + RMB</b> dash strike when Focus is full</div>
+    <div><b>1-4 / Wheel</b> Dragon's Breath · Storm Rod · Void Orb · Runeblade</div>
   </div>
-  <div><div class="colhead">PS5 手柄</div>
-    <div><b>左摇杆</b> 移动 &nbsp; <b>右摇杆</b> 视角 &nbsp; <b>L3</b> 疾跑</div>
-    <div><b>R2</b> 开火 / 挥砍 &nbsp; <b>L2</b> 瞄准 / 格挡</div>
-    <div><b>✕</b> 跳跃 &nbsp; <b>○</b> 滑铲 · 空中冲刺</div>
-    <div><b>L1</b> 抓钩（长按收绳，✕ 起飞）</div>
-    <div><b>L2 + R2</b> 太刀能量满后施展冲刺斩</div>
-    <div><b>R1</b> 太刀快速挥砍，随后自动切回枪械</div>
-    <div><b>□</b> 换弹 &nbsp; <b>△</b> 下一把武器</div>
-    <div><b>R3 / 十字键上</b> 手雷 · 按住可扔得更远</div>
-    <div><b>Create</b> 计分板（联机） &nbsp; <b>Options</b> 暂停</div>
+  <div><div class="colhead">PS5 Controller</div>
+    <div><b>Left stick</b> move &nbsp; <b>Right stick</b> look &nbsp; <b>L3</b> sprint</div>
+    <div><b>R2</b> cast (hold) / swing &nbsp; <b>L2</b> raise sword to block</div>
+    <div><b>✕</b> jump &nbsp; <b>○</b> slide · air dash</div>
+    <div><b>L1</b> grapple (hold to reel in, ✕ to launch)</div>
+    <div><b>L2 + R2</b> dash strike when Focus is full</div>
+    <div><b>R1</b> quick Runeblade swing, then back to your spell</div>
+    <div><b>△</b> next weapon</div>
+    <div><b>R3 / D-pad up</b> fireball · hold to throw further</div>
+    <div><b>Create</b> scoreboard (online) &nbsp; <b>Options</b> pause</div>
+    <div><b>L3 + R3</b> Domain Expansion</div>
   </div>
 </div>`;

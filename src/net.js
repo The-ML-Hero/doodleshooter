@@ -1,4 +1,6 @@
-// Peer-to-peer networking over WebRTC, using the public PeerJS signalling service.
+// Peer-to-peer networking over WebRTC, using the public PeerJS signalling service - or, when the game
+// is served by serve.py (LAN play), over that server's WebSocket relay instead (lan.js), which needs
+// no internet. Everything below works the same either way.
 // Nothing runs on a server of ours: the host player's browser is the authority, every other
 // player connects straight to it. That is what lets multiplayer work from a static Vercel deploy.
 //
@@ -8,6 +10,8 @@
 // host has answered with a welcome, so a full or closed lobby can be skipped for the next one.
 
 // a local dev server gets its own namespace so testing can never wander into a live lobby
+import { LanPeer } from './lan.js';
+
 const LOCAL = typeof location !== 'undefined' && /^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname);
 const PREFIX = LOCAL ? 'doodledev-' : 'doodledistrict-';
 const PUBLIC_SLOTS = 16;
@@ -23,8 +27,11 @@ export class Net {
   constructor() {
     this.peer = null; this.conns = new Map(); this.isHost = false; this.id = null; this.code = null; this.hostId = null;
     this.handlers = new Map(); this.connected = false; this.onPeerJoin = null; this.onPeerLeave = null; this.onDisconnect = null;
+    this.lan = null;      // set (to the server's /lan/info) when LAN play is available
     this.maxPlayers = 10; this.accepting = true; this.hostName = ''; this.stats = { sent: 0, recv: 0 }; this.isPublic = false;
   }
+  // every player on a LAN relay shares one namespace, however they reached the page (localhost or IP)
+  get prefix() { return this.lan ? 'doodlelan-' : PREFIX; }
   get active() { return !!this.peer && this.connected; }
   get peerIds() { return [...this.conns.keys()]; }
   on(type, fn) { this.handlers.set(type, fn); }
@@ -32,8 +39,8 @@ export class Net {
 
   _newPeer(id) {
     return new Promise((resolve, reject) => {
-      if (!peerAvailable()) return reject(new Error('networking library did not load'));
-      const peer = new window.Peer(id, PEER_OPTS); let settled = false;
+      if (!this.lan && !peerAvailable()) return reject(new Error('networking library did not load'));
+      const peer = this.lan ? new LanPeer(id) : new window.Peer(id, PEER_OPTS); let settled = false;
       const timer = setTimeout(() => { if (!settled) { settled = true; peer.destroy(); reject(new Error('signalling server timed out')); } }, SIGNAL_TIMEOUT);
       peer.on('open', () => { if (settled) return; settled = true; clearTimeout(timer); resolve(peer); });
       peer.on('error', (err) => { if (settled) return; settled = true; clearTimeout(timer); peer.destroy(); reject(err); });
@@ -60,16 +67,16 @@ export class Net {
   // ---- lobby creation / joining ----
   async host({ isPublic = false, code = null } = {}) {
     this.leave(); this.isHost = true; this.isPublic = isPublic;
-    if (code) { this.code = String(code).toUpperCase(); this.peer = await this._newPeer(PREFIX + this.code); }
+    if (code) { this.code = String(code).toUpperCase(); this.peer = await this._newPeer(this.prefix + this.code); }
     else if (isPublic) {
       for (let slot = 0; slot < PUBLIC_SLOTS; slot++) {
-        try { this.peer = await this._newPeer(PREFIX + 'PUB' + slot); this.code = 'PUB' + slot; break; } catch (e) { if (!(e && e.type === 'unavailable-id')) throw e; }
+        try { this.peer = await this._newPeer(this.prefix + 'PUB' + slot); this.code = 'PUB' + slot; break; } catch (e) { if (!(e && e.type === 'unavailable-id')) throw e; }
       }
       if (!this.peer) throw new Error('all public lobbies are busy - host a private one');
     } else {
       for (let tries = 0; tries < 3 && !this.peer; tries++) {
         this.code = makeCode();
-        try { this.peer = await this._newPeer(PREFIX + this.code); } catch (e) { if (!(e && e.type === 'unavailable-id') || tries === 2) throw e; }
+        try { this.peer = await this._newPeer(this.prefix + this.code); } catch (e) { if (!(e && e.type === 'unavailable-id') || tries === 2) throw e; }
       }
     }
     this.id = this.peer.id; this.hostId = this.id; this.connected = true; this.accepting = true;
@@ -97,7 +104,7 @@ export class Net {
     if (!this.isHost || this.alias || this._aliasTimer) return;
     const attempt = async () => {
       this._aliasTimer = null; if (!this.isHost || this.alias) return;
-      try { const peer = await this._newPeer(PREFIX + code); if (!this.isHost) { peer.destroy(); return; } this.alias = peer; this.aliasCode = code; peer.on('connection', (conn) => this._incoming(conn)); if (this.onAlias) this.onAlias(code); }
+      try { const peer = await this._newPeer(this.prefix + code); if (!this.isHost) { peer.destroy(); return; } this.alias = peer; this.aliasCode = code; peer.on('connection', (conn) => this._incoming(conn)); if (this.onAlias) this.onAlias(code); }
       catch (e) { if (--tries > 0) this._aliasTimer = setTimeout(attempt, 6000); }
     };
     this._aliasTimer = setTimeout(attempt, 1500);
@@ -108,15 +115,15 @@ export class Net {
     this.peer = await this._newPeer(null);
     this.id = this.peer.id; this._keepAlive(this.peer);
     // a lobby that changed hosts lives on a generation code; the plain code still finds it
-    const base = code.replace(/-\d+$/, ''); const ids = [code, ...['-1', '-2', '-3'].map((suf) => base + suf).filter((c) => c !== code)].map((c) => PREFIX + c);
+    const base = code.replace(/-\d+$/, ''); const ids = [code, ...['-1', '-2', '-3'].map((suf) => base + suf).filter((c) => c !== code)].map((c) => this.prefix + c);
     let res; try { res = await this._knockAny(ids, meta, JOIN_TIMEOUT); } catch (e) { this.leave(); throw e; }
-    const { hostId, conn, welcome } = res; this._adopt(hostId, conn, welcome); this.code = (welcome && welcome.code) || hostId.slice(PREFIX.length); return this.code;
+    const { hostId, conn, welcome } = res; this._adopt(hostId, conn, welcome); this.code = (welcome && welcome.code) || hostId.slice(this.prefix.length); return this.code;
   }
   // try every public slot at the same time and take the first host that says welcome
   async quickJoin(meta = {}, onStatus = null) {
     this.leave(); this.isHost = false; this.peer = await this._newPeer(null); this.id = this.peer.id; this._keepAlive(this.peer);
-    if (onStatus) onStatus('正在寻找开放的大厅…');
-    const ids = []; for (let i = 0; i < PUBLIC_SLOTS; i++) for (const suf of ['', '-1', '-2', '-3']) ids.push(PREFIX + 'PUB' + i + suf);
+    if (onStatus) onStatus('Looking for open lobbies…');
+    const ids = []; for (let i = 0; i < PUBLIC_SLOTS; i++) for (const suf of ['', '-1', '-2', '-3']) ids.push(this.prefix + 'PUB' + i + suf);
     const winner = await new Promise((resolve) => {
       let pending = ids.length, done = false; const attempts = [], offers = []; let gather = null;
       const pick = () => { if (!offers.length) return null; offers.sort((a, b) => (b.welcome.players || 0) - (a.welcome.players || 0)); return offers[0]; };
@@ -129,21 +136,21 @@ export class Net {
       for (const hostId of ids) {
         let conn; try { conn = this.peer.connect(hostId, { reliable: true, serialization: 'json', metadata: probeMeta }); } catch (e) { pending--; continue; }
         const a = { conn, hostId, done: false }; attempts.push(a);
-        conn.on('data', (msg) => { if (!msg || a.done) return; if (msg.t === 'welcome') { a.done = true; pending--; offers.push({ conn, hostId, welcome: msg.d }); if (onStatus) onStatus(`找到 ${offers.length} 个开放大厅…`); if (pending <= 0) settle(); else if (!gather) gather = setTimeout(settle, 1500); } else if (msg.t === 'refused') failOne(a); });
+        conn.on('data', (msg) => { if (!msg || a.done) return; if (msg.t === 'welcome') { a.done = true; pending--; offers.push({ conn, hostId, welcome: msg.d }); if (onStatus) onStatus(`Found ${offers.length} open ${offers.length === 1 ? 'lobby' : 'lobbies'}…`); if (pending <= 0) settle(); else if (!gather) gather = setTimeout(settle, 1500); } else if (msg.t === 'refused') failOne(a); });
         conn.on('error', () => failOne(a)); conn.on('close', () => failOne(a));
       }
       if (pending <= 0) settle();
     });
     if (!winner) { this.leave(); throw new Error('no open public lobbies'); }
     winner.conn.send({ t: 'stay' });
-    this._adopt(winner.hostId, winner.conn, winner.welcome); this.code = (winner.welcome && winner.welcome.code) || winner.hostId.slice(PREFIX.length); return this.code;
+    this._adopt(winner.hostId, winner.conn, winner.welcome); this.code = (winner.welcome && winner.welcome.code) || winner.hostId.slice(this.prefix.length); return this.code;
   }
   // knock on several ids at once; the first welcome wins, a refusal or a missing lobby on every one fails
   // a look at every public lobby: who is hosting, how full, whether a match is on. Nothing is joined.
   async listLobbies(meta = {}, onStatus = null) {
     if (this.active) throw new Error('leave the lobby first');
     const peer = await this._newPeer(null);
-    const ids = []; for (let i = 0; i < PUBLIC_SLOTS; i++) for (const suf of ['', '-1', '-2', '-3']) ids.push(PREFIX + 'PUB' + i + suf);
+    const ids = []; for (let i = 0; i < PUBLIC_SLOTS; i++) for (const suf of ['', '-1', '-2', '-3']) ids.push(this.prefix + 'PUB' + i + suf);
     const found = await new Promise((resolve) => {
       let pending = ids.length, done = false; const attempts = [], offers = []; let gather = null;
       const settle = () => { if (done) return; done = true; clearTimeout(timer); clearTimeout(gather); peer.off('error', onErr); for (const a of attempts) { try { a.conn.close(); } catch (e) { /* ignore */ } } resolve(offers); };
@@ -155,7 +162,7 @@ export class Net {
       for (const hostId of ids) {
         let conn; try { conn = peer.connect(hostId, { reliable: true, serialization: 'json', metadata: probeMeta }); } catch (e) { pending--; continue; }
         const a = { conn, hostId, done: false }; attempts.push(a);
-        conn.on('data', (msg) => { if (!msg || a.done) return; if (msg.t === 'welcome' || msg.t === 'refused') { a.done = true; pending--; const d = msg.d || {}; offers.push({ id: hostId.slice(PREFIX.length), code: d.code || hostId.slice(PREFIX.length), players: d.players || 0, max: d.max || 10, inMatch: !!d.inMatch, hostName: d.hostName || '', full: msg.t === 'refused' }); if (onStatus) onStatus(`找到 ${offers.length} 个…`); if (pending <= 0) settle(); else if (!gather) gather = setTimeout(settle, 2200); } });
+        conn.on('data', (msg) => { if (!msg || a.done) return; if (msg.t === 'welcome' || msg.t === 'refused') { a.done = true; pending--; const d = msg.d || {}; offers.push({ id: hostId.slice(this.prefix.length), code: d.code || hostId.slice(this.prefix.length), players: d.players || 0, max: d.max || 10, inMatch: !!d.inMatch, hostName: d.hostName || '', full: msg.t === 'refused' }); if (onStatus) onStatus(`Found ${offers.length}…`); if (pending <= 0) settle(); else if (!gather) gather = setTimeout(settle, 2200); } });
         conn.on('error', () => failOne(a)); conn.on('close', () => failOne(a));
       }
       if (pending <= 0) settle();

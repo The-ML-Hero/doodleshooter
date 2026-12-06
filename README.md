@@ -1,11 +1,14 @@
-# Doodle District
+# Kingdom of Dawn
 
-A first-person survival shooter drawn in blue ballpoint on lined notebook paper. Grapple across
-rooftops and canyons, slice bullets back at the doodles that fired them, lob grenades, and see how
-many waves you can survive. Play alone, survive with friends, or fight them.
+A first-person sword-and-sorcery survival game with a cel-shaded, storybook look (no ink outlines),
+two-tone toon lighting with comic halftone, a low morning sun with god rays and lens flare.
+Hold a doodled castle against waves of goblins, berserkers, ogres and wyverns: sling spells from an
+arcane staff, roast crowds with a fire wand, pick off archers with a heavy crossbow, turn arrows
+aside with a longsword, hurl fireballs and grapple across the battlements. Play alone, survive with
+friends, or fight them.
 
 Everything you see is generated in code with three.js. There are no models, textures or sound
-files: the paper, the ink outlines, the hatching, the enemies and the music are all procedural, including the 8-bit themes, one per map (toggle them in settings or with M).
+files: the lighting, outlines, sky, clouds, grass, the enemies and the music are all procedural, including the 8-bit themes, one per map (toggle them in settings or with M).
 
 ## Running it
 
@@ -28,20 +31,39 @@ server. Under PLAY ONLINE you can Quick Play (joins an open public lobby, or ope
 create a public or private lobby, or join a friend's lobby with their five letter code. People can
 join a match already in progress. The host's browser keeps score; each player runs their own body.
 
+### LAN play (no internet)
+
+Run the bundled server in LAN mode on one machine:
+
+```bash
+python3 serve.py 8765 --lan
+```
+
+It prints this machine's network address (e.g. `http://192.168.0.4:8765/`). Everyone on the same
+network opens that address (the host machine can use it or `http://127.0.0.1:8765/`). The online
+menu then reads LAN Play: Create lobby on one machine; the others use Quick Play, the lobby list
+or the code. Everything else (matches, destruction, spells, the Void Slash) works exactly as online.
+
+How: when the page is served by serve.py, the game finds `/lan/info` and swaps the PeerJS/WebRTC
+transport for a WebSocket relay on that same server (`/lan`, `src/lan.js`), so no signalling service
+or internet is needed. Without `--lan` the server only listens on this machine, which is still
+handy for testing a lobby in two tabs. The Docker image serves the game with nginx and has no
+relay, so LAN play needs `serve.py` (it uses only Python's standard library). If other machines
+cannot connect, allow the port through the host's firewall.
+
 ## Controls
 
 | Action | Mouse + keyboard | PS5 controller |
 | --- | --- | --- |
 | Move / look / sprint | WASD, mouse, Shift | L stick, R stick, L3 |
-| Fire / slash | LMB | R2 |
-| Aim / block (katana) | RMB | L2 |
+| Cast / shoot / slash | LMB | R2 |
+| Aim / block (sword) | RMB | L2 |
 | Jump, wall jump, double jump | Space | ✕ |
-| Slide, air dash | C / Ctrl (X, Alt) | ○ |
+| Slide, air dash | C (X, Alt) | ○ |
 | Grapple (hold to reel) | Q / E | L1 |
-| Quick katana slash | F | R1 |
-| Reload | R | □ |
-| Grenade (hold to throw further) | G | R3 or d-pad up |
-| Katana dash (gauge lit) | both mouse buttons or X | L2 + R2 |
+| Quick sword slash | F | R1 |
+| Fireball (hold to throw further) | G | R3 or d-pad up |
+| Sword dash (gauge lit) | both mouse buttons or X | L2 + R2 |
 | Weapons | 1-4 / wheel | △, d-pad |
 | Scoreboard (online) | Tab | Create |
 | Menu | Esc | Options |
@@ -50,15 +72,102 @@ On-screen hints follow whichever device you touched last.
 
 ## Weapons and gear
 
-Rifle, shotgun, sniper (with scope) and a katana. Holding block with the katana parries
-some incoming bullets and returns a share of them. Katana kills charge a gauge; when it is lit you
-can dash to a marked enemy and execute it (solo only). Grenades bounce, then go off in a thick orange blast that scorches the paper; holding the
-button winds up a longer throw and shows the arc. The grapple runs on breath: hanging drains it,
-landing refills it, and a slash through someone's rope cuts it. Against other players a raised katana parries
-slashes and turns some bullets aside, and the guns use their own damage table; the sniper still erases in one shot.
+No guns: three spells that run on mana (it refills on its own; blue potions top it up) and a sword.
+
+- **Dragon's Breath**: a dragon-head staff. Hold to breathe a stream of fire: three flame tubes
+  swept along Catmull-Rom splines through the live flame particles, drawn with a noise-eroded toon
+  fire shader, with embers, voxel smoke and scorch marks. Anything caught catches fire and burns
+  for a few seconds; things burnt to death char black and smoulder.
+- **Storm Rod**: hold to channel lightning into what you point at. It chains to up to four
+  more enemies, stuns them and fries them; bolts are re-jagged every few frames with forks.
+- **Void Orb**: hold to charge an orb over your palm, let go to throw it. Where it lands it
+  becomes a singularity that drags enemies in and lifts them off their feet, then collapses in a
+  blast that tears what it caught apart.
+- **Runeblade**: slashes, blocks, parries and dashes like before, and every slash throws a
+  crescent of rune light that flies on and cuts through what it passes.
+- **Void Slash**: hold the Runeblade's attack for five seconds. The blade rises and draws in the
+  void, then a sheet of void light races from you to the edge of the world along your aim, and the
+  world is cleaved: a chasm about five metres wide, from your feet to the horizon, is erased from
+  every surface and from collision, with a bottomless void beneath. Anything on the line is cut in
+  half and falls in; anything within ~22 m is roasted black by the void's radiation; anything that
+  later comes within ~7 m of the edge catches fire and burns to death. Buildings near the cut melt
+  and slump toward it, glowing molten at the cut faces, and shed rubble into the chasm. You fall in
+  too if you step into it. Chasms last for the rest of the run; three can be open at once.
+- **Fireballs** on G bounce, then go off in a blast; hold to throw further.
+
+The effects live in `src/spellfx.js` (voxel smoke, spline flame streams, lightning ribbons, rings)
+and the weapons in `src/weapons.js`.
+
+## Domain Expansion
+
+Press **Left Alt + Right Alt** together (both sticks on a pad). A cutscene pulls the camera out to your
+knight, who raises a hand as the domain blasts out to 50 m, then sweeps up over it as the title card
+burns in. For 30 seconds, inside the domain:
+
+- the world is redrawn in ink: paper-white light, ink-black shadow, violet rims; fire, lightning, magic
+  and blood keep their colour
+- the sky becomes a cosmic void: a wheeling nebula, stars, a black eclipse with a blazing corona,
+  golden sigil rings; a hexagonal barrier shimmers overhead and a golden magic circle covers the ground
+- enemies are slowed to 60%, mana is unlimited, and every weapon awakens:
+  - **Dragon's Breath → Meteor rain**: blazing meteors streak down onto enemies and burst into fire pillars
+  - **Storm Rod → Judgment**: lightning as thick as towers strikes from the sky and arcs between enemies
+  - **Void Orb → Event Horizon**: the thrown orb becomes a ~20 m black hole with an accretion disk
+  - **Runeblade → Thousand Blades**: each slash rains spectral swords onto every enemy nearby; the Void
+    Slash charges in 1.5 s
+Then the dome collapses; 45 s cooldown. The domain lives in `src/domain.js`; its look is in the
+composite pass in `src/render.js`.
+
+## Flight
+
+Press **Z**, or tap **Space** twice quickly in the air, to spread your wings (Z again folds them).
+It flies like a wingsuit with a thrust spell rather than a hover: you steer by looking; **W** thrusts,
+**Shift** boosts, **S** air-brakes, **A/D** slip sideways, **Space/C** nudge up and down. Lift grows with
+the square of your airspeed (level flight needs about 19 m/s; slower and you stall and drop), the wing
+turns your velocity toward where you face and bleeds speed doing it, and drag grows with the square of
+speed (cruise about 33 m/s, boosted about 47). Diving builds speed, climbing spends it, and with no
+thrust you glide at roughly 3:1 or better. You bank into turns, the view widens with speed, white air and black comic
+speed lines stream past (more and longer the faster you go), vapour trails stream off your wingtips, the wind roars, the air buffets the camera (harder with speed, hard turns, braking, boosting and
+stalls, with the odd gust knocking the view), and hitting a wall fast hurts. Touch down slowly
+to land.
+
+## Destruction
+
+The castle is built from about half a million 0.5 m voxels (`src/voxels.js`): walls, towers, floors,
+roofs, the keep, bridges and trees. Fireballs, imp bombers, the Void Orb, meteors and sky lightning
+blow jagged holes; the Storm Rod drills into what it hits; Dragon's Breath burns through wood; Runeblade
+crescents cut slits and carry on through up to three walls; the Void Slash cleaves everything along
+its line as the sheet races out: buildings it passes through erupt outward in a storm of stone, a
+ragged trench about 6.5 m deep and 11 m wide is torn through the earth (its faces scorched molten
+and black), the ground either side is ploughed into furrows, the scorched buildings beside it keep
+crumbling for a few seconds, then a thin high whine climbs for about a second and the whole line detonates, ripple-fast outward
+from the caster (some 170 explosions in all, a second wave rolling on for seconds, each blowing a
+crater into the lips) and leaving a ringing in the ears, and everything that breaks loose is flung away from the cut. While it
+charges the screen shakes harder and harder and stones start falling off nearby buildings. The
+ground itself is eight metres of diggable earth (grass, soil, then rock), so explosions leave
+craters you can stand in. After each carve the surrounding structure is checked for support: anything no longer
+connected to the ground (stone cannot hang off wood) breaks away, falls as one rigid piece, and
+shatters into rubble where it lands, crushing anything beneath it. Rubble tumbles, settles and stays.
+
+The castle's other pieces (staircases, arches, posts, torches, awnings, the crane's wheel) are real
+geometry rather than voxels, but they are tracked one by one with their colliders: a blast or the
+cut that touches one shatters it into rubble, and a piece whose support is gone comes down too, so a
+flight of stairs falls step by step. Barrels, carts and crates in a blast break as well.
+
+How it is kept fast: the voxels are greedy-meshed into 16 m chunks (about 24k triangles for the whole
+castle) and only changed chunks are rebuilt, within a few milliseconds a frame; support checks and
+the enemies' route re-planning are spread over frames; the level's shadows are cached and redrawn only
+when it changes. Physics and rays use the voxel grid directly. In a match, every carve is sent to the
+other players, whose support checks then agree.
 
 ## Maps
 
+- **Doodle Castle** (the default, and the only map on the menu): a curtain wall with round corner towers
+  and gatehouses the horde marches in through, a keep with a treadwheel crane on the roof, a great hall
+  joined to it by a plank bridge, barracks with an inner gallery, a rampart walk on arches with three
+  stone towers behind it, and a courtyard market with hay, barrels, crates and training dummies to smash.
+  Dragons circle overhead and can be hooked and ridden. A match opens it into a tilting field under a
+  ward dome with floating rocks. The castle plays its own jig.
+- The two modern maps below are still in the code, off the menu (`DISTRICT_READY` / `MEXICO_READY` in `src/level.js`).
 - **Doodle District**: streets, rooftops and fire escapes, with grapple rings on the high spots. Solo
   plays the tight original block. A match opens it up: a ring of empty street, walls, a ribbed dome
   that cannot be hooked, an open field in the middle crossed by a ruler bridge, a few pads hung from
@@ -75,11 +184,34 @@ starts in a different spot.
 
 ## Enemies
 
-Grunts, rushers, bombers, snipers with dodgeable lasers, flyers, heavies and shield bearers. Bosses
-rotate: The Doodler, The Eraser and The Inkblot, each with its own moves.
+Goblin archers, axe berserkers, powder imps that blow up, longbowmen whose aim line you can dodge,
+wyvern hatchlings that dive, ogre arbalesters and shield knights. Bosses rotate every fifth wave: the
+Lich King, the Rune Golem and the Miasma Slime, each with its own moves.
 
 ## How the look works
 
-The scene renders to a buffer holding shade, an ink id and view-space normals plus a float depth.
-A post pass draws outlines from an inverse-depth Laplacian, adds surface-following hatching, paper
-grain, ruled lines and the red margin. Wobble is static so nothing flickers.
+Every material writes a small G-buffer: an unlit flag, a material id and an octahedral-encoded
+view normal, plus depth. A chain of full-screen passes in `src/render.js` builds the frame from that:
+
+- **Shadows**: an orthographic shadow map from the sun covering the whole level (grass and the
+  first-person rig don't cast).
+- **Composite**: two-tone cel lighting from a per-material palette (lit colour, hue-shifted
+  shadow colour, glow colour), comic halftone dots along the light/shadow edge, hard rim light, toon
+  specular on metal and water, stone blocks and wood planks drawn in world space, ink outlines
+  (inverse-depth curvature and normal creases, currently off: OUTLINES in render.js), aerial haze toward the sky, and
+  a painted sky with a sun disc and drifting two-tone clouds.
+- **Bloom** (two blur levels), **god rays** (a radial blur of the sunlit sky) and a **lens flare** whose
+  strength comes from a 1x1 pass that checks how much of the sun is visible.
+- **Final**: highlight roll-off, a little extra saturation, warm/cool grading, vignette, and the hurt,
+  flash and slow-motion overlays.
+
+The material ids live in `INK` (the first six keep their old pen names: `BLUE` is stone, `ORANGE` is
+wood, `GREEN` is grass, `PINK` is magic). Tune the look in the `PAL_*` tables and `LIGHT_WORLD`.
+
+## Browser shortcuts
+
+Starting a game goes fullscreen (turn it off in settings). In Chrome and Edge the game then claims
+the movement and action keys with the Keyboard Lock API, so Ctrl+W and similar shortcuts reach the
+game instead of closing the tab; hold Esc to leave fullscreen. In any browser, closing or reloading
+the tab during a run asks for confirmation first. Ctrl is not bound to anything, so it never combines
+with W into Ctrl+W by accident.

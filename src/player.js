@@ -1,8 +1,8 @@
 // First-person player: movement (sprint/slide/wall-jump/mantle/air dash), swing-grapple, camera feel, health, weapons.
 import * as THREE from 'three';
 import { makeBody } from './physics.js';
-import { makeInkMaterial, INK } from './render.js';
-import { Rifle, Shotgun, Sniper, Katana } from './weapons.js';
+import { makeInkMaterial, INK, markViewModel } from './render.js';
+import { DragonBreath, StormRod, VoidOrb, Runeblade } from './weapons.js';
 // the dome shell and anything else flagged this way cannot be hooked
 const NO_GRAPPLE = (b) => !!b.data.noGrapple;
 const STAM_FIRE = 0.09, STAM_DRAIN = 0.08, STAM_GROUND = 0.4, STAM_AIR = 0.2, STAM_MIN = 0.18, STAM_PAUSE = 0.5, PARRY_WINDOW = 0.55;
@@ -21,8 +21,8 @@ export class Player {
     this.eye = new THREE.Vector3(); this.center = new THREE.Vector3(); this.forward = new THREE.Vector3(0, 0, -1); this.right = new THREE.Vector3(1, 0, 0);
     this.speed = 0; this.hurtFx = 0; this.flashFx = 0; this.lastDamageT = 10;
     this.rig = new THREE.Group(); this.camera.add(this.rig); ctx.scene.add(this.camera);
-    this.weapons = [new Rifle(ctx), new Shotgun(ctx), new Sniper(ctx), new Katana(ctx)]; this.katanaIndex = 3;
-    for (const w of this.weapons) { this.rig.add(w.root); if (w.isGun) w.startReserve = w.reserve; }
+    this.weapons = [new DragonBreath(ctx), new StormRod(ctx), new VoidOrb(ctx), new Runeblade(ctx)]; this.katanaIndex = 3;
+    for (const w of this.weapons) { this.rig.add(w.root); markViewModel(w.root); if (w.isGun) w.startReserve = w.reserve; }
     this.weaponIndex = 0; this.weapon = this.weapons[0]; this.weapon.equip(); this.returnT = 0; this.prevWeaponIndex = 0;
     this.recoilPitch = new Spring(190, 17); this.recoilYaw = new Spring(190, 17); this.fovKick = new Spring(220, 14); this.landDip = new Spring(170, 15);
     this.roll = 0; this.fov = 82; this.bobPhase = 0; this.bobAmt = 0; this.stepDist = 0; this.eyeH = EYE_STAND;
@@ -42,7 +42,7 @@ export class Player {
     const b = this.body; b.pos.copy(pos); b.vel.set(0, 0, 0); b.onGround = false; b.height = STAND_H;
     this.hp = this.maxHp; this.alive = true; this.yaw = 0; this.pitch = 0; this.roll = 0; this.hurtFx = 0; this.flashFx = 0; this.crouching = false; this.sliding = false; this.deathT = 0; this.lastDamageT = 10; this.dashCd = 0; this.airJumps = 1; this.gravityScale = 1; this.dashLock = false;
     this.detachGrapple(false);
-    for (const w of this.weapons) if (w.isGun) { w.mag = w.magSize; w.reserve = w.startReserve; w.reloading = false; w.pumpT = 0; }
+    for (const w of this.weapons) if (w.isSpell) w.resetSpell();
     this.switchTo(0, true); this.rig.visible = true; this.eyeH = EYE_STAND; this.grenades = 3; this.clearNades();
   }
   clearNades() { for (const n of this.nades) this.ctx.scene.remove(n.mesh); this.nades.length = 0; }
@@ -61,7 +61,7 @@ export class Player {
     this.weapon.unequip(); this.weaponIndex = i; this.weapon = this.weapons[i]; this.weapon.equip(); if (!silent) audio.switchWeapon();
     this.ctx.hud.setWeapon(this.weapon.name, this.weapon.hint); this.ctx.hud.setCrosshairMode(this.weapon.kind === 'katana' ? 'katana' : '');
   }
-  addAmmoAll(frac = 0.5) { for (const w of this.weapons) if (w.isGun) w.addAmmo(Math.round(w.maxReserve * frac)); }
+  addAmmoAll(frac = 0.5) { for (const w of this.weapons) if (w.isSpell) w.refill(frac); }
   takeDamage(amount, fromPos) {
     if (!this.alive) return;
     this.hp -= amount; this.lastDamageT = 0; this.hurtFx = Math.min(1, this.hurtFx + amount / 40);
@@ -89,7 +89,7 @@ export class Player {
     ctx.effects.strokeBurst(proj.pos, INK.BLUE, perfect ? 8 : 5, 4.5, { life: 0.2, size: 0.028 });
     ctx.input.rumble(0.4, 0.6, 70); ctx.game.hitstop(perfect ? 0.07 : 0.025, 0.18);
     ctx.effects.shakeAmt += 0.06; this.flashFx = perfect ? 0.35 : 0.1;
-    ctx.game.addScore(perfect ? 60 : 15, perfect ? '完美招架' : '格挡成功');
+    ctx.game.addScore(perfect ? 60 : 15, perfect ? 'Perfect parry' : 'Blocked');
     return { perfect, ret };
   }
   get parryWindow() { return this.isBlocking && this.blockHeld < PARRY_WINDOW; }
@@ -98,7 +98,7 @@ export class Player {
     _v.subVectors(e.center, this.eye).normalize(); if (_v.dot(this.forward) < 0.35) return false;
     this.weapon.onDeflect(true); audio.parry(); this.ctx.game.hitstop(0.06, 0.15);
     this.ctx.effects.sparks(_v2.copy(this.eye).addScaledVector(this.forward, 0.8), this.forward.clone().negate(), INK.ORANGE, 12, 8);
-    this.ctx.game.addScore(40, '格挡成功'); this.ctx.input.rumble(0.6, 0.6, 100); return true;
+    this.ctx.game.addScore(40, 'Blocked'); this.ctx.input.rumble(0.6, 0.6, 100); return true;
   }
   die() { this.alive = false; this.deathT = 0; audio.death(); this.detachGrapple(false); this.ctx.game.onPlayerDeath(); }
   idleCam(t) {
@@ -111,7 +111,7 @@ export class Player {
     const ctx = this.ctx, inp = ctx.input, b = this.body;
     this.lastDamageT += dt;
     if (!this.alive) {
-      this.deathT += dt; this.eyeH = damp(this.eyeH, 0.35, 3, dt); this.roll = damp(this.roll, 0.9, 3, dt); this.pitch = damp(this.pitch, -0.35, 3, dt);
+      this.flying = false; this.deathT += dt; this.eyeH = damp(this.eyeH, 0.35, 3, dt); this.roll = damp(this.roll, 0.9, 3, dt); this.pitch = damp(this.pitch, -0.35, 3, dt);
       b.vel.x = damp(b.vel.x, 0, 4, dt); b.vel.z = damp(b.vel.z, 0, 4, dt); b.vel.y -= G * dt; ctx.world.moveBody(b, dt);
       this.forward.set(-Math.sin(this.yaw) * Math.cos(this.pitch), Math.sin(this.pitch), -Math.cos(this.yaw) * Math.cos(this.pitch)); this.right.set(Math.cos(this.yaw), 0, -Math.sin(this.yaw));
       this.updateNades(dt); this._updateCamera(dt); this.weapon.animate(dt, this._weaponState(false, false, 0)); return;
@@ -143,8 +143,13 @@ export class Player {
     const sprinting = this._sprinting = this.sprintToggle && mv.y > 0.1 && !this.crouching && !aiming;
     const maxSpeed = this.crouching && !this.sliding ? CROUCH : sprinting ? SPRINT : WALK;
     this.landGraceT -= dt; this.dashCd -= dt; this.blockCd -= dt;
+    // ---- flight: Z, or two quick presses of jump in the air ----
+    this._t = (this._t || 0) + dt;
+    if (inp.pressed('fly')) { if (this.flying) this._endFlight(); else this._startFlight(); }
+    else if (inp.pressed('jump') && !b.onGround && !this.flying && this.coyote <= 0) { if (this._t - (this._airJumpT ?? -9) < 0.32) this._startFlight(); this._airJumpT = this._t; }
     // ---- ground / air accel ----
-    if (b.onGround) {
+    if (this.flying) this._fly(dt, mv);
+    else if (b.onGround) {
       this.coyote = 0.13; this.airT = 0; this.airJumps = 1;
       if (this.sliding) {
         const sp = hspeed; if (sp > 0) { const ns = Math.max(0, sp - 6.5 * dt) / sp; b.vel.x *= ns; b.vel.z *= ns; }
@@ -162,6 +167,7 @@ export class Player {
     if (inp.pressed('jump')) this.jumpBuffer = 0.15; else this.jumpBuffer -= dt;
     this.wallJumpCd -= dt; this.mantleCd -= dt;
     if (b.hitWall && !b.onGround) { this.wallTouch = 0; this.wallN.copy(b.wallNormal); } else this.wallTouch += dt;
+    if (this.flying) this.jumpBuffer = 0;
     if (this.jumpBuffer > 0) {
       if (this.grapple.state === 'on') { this.jumpBuffer = 0; this.detachGrapple(true); }
       else if (b.onGround || this.coyote > 0) {
@@ -185,15 +191,15 @@ export class Player {
     }
     if ((inp.pressed('dash') || (inp.pressed('crouch') && !b.onGround)) && !b.onGround && this.dashCd <= 0 && this.grapple.state !== 'on') this._dash(wishLen > 0 ? wish : _fwd);
     // ---- gravity, grapple, mantle, integrate ----
-    b.vel.y -= G * this.gravityScale * (this.grapple.state === 'on' ? 0.88 : 1) * dt;
+    if (!this.flying) b.vel.y -= G * this.gravityScale * (this.grapple.state === 'on' ? 0.88 : 1) * dt;
     this._updateGrapple(dt);
-    if (!b.onGround && this.mantleCd <= 0 && mv.y > 0.3 && b.vel.y < 8 && this.grapple.state !== 'on') this._tryMantle(_fwd);
-    b.noSnap = this.grapple.state === 'on' || b.vel.y > 0.5;
-    const spd = b.vel.length(); if (spd > 48) b.vel.multiplyScalar(48 / spd);
+    if (!this.flying && !b.onGround && this.mantleCd <= 0 && mv.y > 0.3 && b.vel.y < 8 && this.grapple.state !== 'on') this._tryMantle(_fwd);
+    b.noSnap = this.grapple.state === 'on' || b.vel.y > 0.5 || this.flying;
+    const vmax = this.flying ? 78 : 48; const spd = b.vel.length(); if (spd > vmax) b.vel.multiplyScalar(vmax / spd);
     ctx.world.moveBody(b, dt);
     if (b.pos.y < -12 || Math.abs(b.pos.x) > 95 || Math.abs(b.pos.z) > 95) {
-      this.detachGrapple(false); b.pos.copy(ctx.level.playerStart); b.vel.set(0, 0, 0); this.takeDamage(20, null); if (this.onFall) this.onFall();
-      ctx.hud.message('掉出纸面', '已在起点重新绘制', 1.8);
+      this.detachGrapple(false); b.pos.copy(ctx.level.playerStart); ctx.world.escapeHole(b.pos); b.vel.set(0, 0, 0); this.takeDamage(20, null); if (this.onFall) this.onFall();
+      ctx.hud.message('Fell into the abyss', 'Back at the start', 1.8);
     }
     if (b.onGround && !this.lastGround) {
       const impact = clamp(-b.landVel / 14, 0, 1.5); this.landDip.kick(-impact * 6 - 0.5); audio.land(impact);
@@ -208,7 +214,7 @@ export class Player {
     this.stamPause -= dt;
     if (this.grapple.state !== 'idle') this.grapStam -= STAM_DRAIN * dt; else if (this.stamPause <= 0) this.grapStam += (b.onGround ? STAM_GROUND : STAM_AIR) * dt;
     this.grapStam = clamp(this.grapStam, 0, 1);
-    if (this.grapple.state === 'on' && this.grapStam <= 0) { this.detachGrapple(false); ctx.hud.tip('喘不过气了 · 落地恢复体力', 1.4); }
+    if (this.grapple.state === 'on' && this.grapStam <= 0) { this.detachGrapple(false); ctx.hud.tip('Out of breath · land to recover', 1.4); }
     const hs2 = Math.hypot(b.vel.x, b.vel.z); const moving = b.onGround && hs2 > 0.6 && !this.sliding;
     this.bobAmt = damp(this.bobAmt, moving ? clamp(hs2 / 7, 0.3, 1.4) : 0, 8, dt);
     if (moving) { this.bobPhase += dt * (7 + hs2 * 0.5); this.stepDist += hs2 * dt; if (this.stepDist > (sprinting ? 2.5 : 2.0)) { this.stepDist = 0; audio.footstep(clamp(hs2 / 8, 0.3, 1)); } }
@@ -226,12 +232,14 @@ export class Player {
     const st = this._weaponState(sprinting, aiming, hs2);
     if (inp.pressed('melee') && this.weapon.kind !== 'katana') { this.switchTo(this.katanaIndex); this.returnT = 0.85; this.weapons[this.katanaIndex].startSlash(st); st.meleePressed = false; }
     if (this.returnT > 0) { if (this.weapon.kind === 'katana' && (st.firePressed || st.aim || st.meleePressed)) this.returnT = 0; else { this.returnT -= dt; if (this.returnT <= 0) this.switchTo(this.prevWeaponIndex); } }
-    this.firing = st.fire && this.weapon.isGun;
+    this.firing = st.fire && !!this.weapon.isSpell;
+    // spells you are not holding get their mana back on their own
+    for (const w of this.weapons) if (w.isSpell && w !== this.weapon) w.regen(dt);
     this.weapon.animate(dt, st);
     ctx.hud.setAds(this.weapon.isGun && this.weapon.aimAmt > 0.55);
     ctx.hud.setScope(!!this.weapon.scope && this.weapon.aimAmt > 0.62);
   }
-  // ---- grenades: a lobbed ink bomb with a short fuse and a big orange blast ----
+  // ---- fireballs (the old grenades): a lobbed ball of flame with a short fuse and a big orange blast ----
   // where a throw starts and how fast it leaves, for a given charge (0 = flick, 1 = full wind-up)
   _nadeLaunch(charge, pos, vel) {
     pos.copy(this.eye).addScaledVector(this.right, 0.25).addScaledVector(this.forward, 0.6); pos.y -= 0.15;
@@ -245,10 +253,9 @@ export class Player {
       this.weapon.recoil.kick(-0.4, 0.5, 1.2); this.weapon.recoilRot.kick(-3, 0, -1.5); audio.grappleFire(); ctx.input.rumble(0.2, 0.4, 50);
       if (this.onThrow) this.onThrow({ pos: pos.toArray().map((v) => +v.toFixed(2)), vel: vel.toArray().map((v) => +v.toFixed(2)) });
     }
-    const g = new THREE.Group();
-    g.add(new THREE.Mesh(new THREE.SphereGeometry(0.16, 8, 6), makeInkMaterial({ ink: INK.BLACK })));
-    const pin = new THREE.Mesh(new THREE.TorusGeometry(0.07, 0.02, 4, 8), makeInkMaterial({ ink: INK.ORANGE })); pin.position.y = 0.2; g.add(pin);
-    const cap = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, 0.1, 6), makeInkMaterial({ ink: INK.ORANGE })); cap.position.y = 0.17; g.add(cap);
+    const g = new THREE.Group(); const fire = makeInkMaterial({ ink: INK.ORANGE, fill: true }), flame = makeInkMaterial({ ink: INK.ORANGE }), core = makeInkMaterial({ ink: INK.RED, fill: true });
+    g.add(new THREE.Mesh(new THREE.SphereGeometry(0.17, 8, 6), fire)); g.add(new THREE.Mesh(new THREE.SphereGeometry(0.09, 6, 5), core));
+    for (let i = 0; i < 7; i++) { const t = new THREE.Mesh(new THREE.ConeGeometry(0.06, 0.2, 5), flame); const a = i / 7 * Math.PI * 2, b = (i % 3 - 1) * 0.7; t.position.set(Math.cos(a) * Math.cos(b) * 0.18, Math.sin(b) * 0.18, Math.sin(a) * Math.cos(b) * 0.18); t.lookAt(t.position.clone().multiplyScalar(3)); t.rotateX(Math.PI / 2); g.add(t); }
     g.position.copy(pos); ctx.scene.add(g);
     this.nades.push({ mesh: g, pos, vel, ang: new THREE.Vector3(rand(-6, 6), rand(-6, 6), rand(-6, 6)), fuse: 1.7, mine: !remote, rest: false, tick: 0 });
   }
@@ -296,6 +303,8 @@ export class Player {
   explodeNade(n) {
     const ctx = this.ctx, R = 6.4, c = n.pos.clone(); c.y += 0.25;
     ctx.effects.boom(c, R); audio.explosion(c); ctx.input.rumble(0.9, 0.9, 220);
+    // the thrower's own fireballs break the castle (everyone else's arrive as 'carve' messages)
+    if (n.mine && ctx.destroy) ctx.destroy(c, 2.7, { push: 12 });
     // bots: the thrower's client reports the damage (host applies it; a client's report is forwarded)
     if (n.mine) ctx.enemies.blastEnemies(c, R, 120, null);
     if (n.mine && ctx.blastBreakables) ctx.blastBreakables(c, R);
@@ -309,6 +318,80 @@ export class Player {
     const inp = this.ctx.input, b = this.body;
     return { fire: inp.down('fire'), firePressed: inp.pressed('fire'), aim: aiming || (inp.down('aim') && this.weapon.kind === 'katana'), reloadPressed: inp.pressed('reload'), meleePressed: inp.pressed('melee') && this.weapon.kind === 'katana',
       sprinting, grounded: b.onGround, speed: hs, sliding: this.sliding, lookDelta: inp.look, strafe: this._mv.x, bobPhase: this.bobPhase, bobAmt: this.bobAmt, landDip: clamp(-this.landDip.value * 0.08, -0.5, 0.5), slideTilt: this.sliding ? 1 : 0, blockFire: !this.alive };
+  }
+  // ---- flight ----
+  // A wingsuit with a thrust spell. You steer by looking: the wing grips the air harder the faster
+  // you go, turning your velocity toward where you face (and bleeding speed as it does); it lifts in
+  // proportion to speed squared, so level flight needs about 19 m/s and anything slower stalls and
+  // sinks; air drag grows with the square of speed (cruise ~33 m/s, boosted ~47, a glide of about
+  // 3:1 with no thrust). Diving trades height for speed, climbing spends it.
+  _startFlight() {
+    const b = this.body; if (!this.alive || this.dashLock) return;
+    if (this.grapple.state !== 'idle') this.detachGrapple(false);
+    this.flying = true; this.sliding = false; this.bank = 0; this.flyStall = 0;
+    if (b.onGround) { b.vel.y = Math.max(b.vel.y, 11); b.onGround = false; }
+    b.vel.addScaledVector(this.forward, 6);
+    audio.dash(); this.kickFov(6); this.ctx.input.rumble(0.4, 0.5, 120);
+    this.ctx.effects.strokeBurst(this.center.clone(), INK.CLOUD, 18, 7, { life: 0.4, size: 0.04 });
+    this.ctx.hud.tip('<b>Flying</b> · W thrust · Shift boost · S brake · too slow and you stall · Z folds wings', 2.2);
+  }
+  _endFlight() { this.flying = false; this.bank = 0; }
+  _fly(dt, mv) {
+    const b = this.body, v = b.vel, h = this.forward, inp = this.ctx.input, ctx = this.ctx;
+    if (this.grapple.state !== 'idle') { this._endFlight(); return; }
+    const boost = inp.down('sprint') && mv.y > 0.1;
+    // thrust along the heading, a little sideways and vertical control, and gravity
+    if (mv.y > 0) v.addScaledVector(h, mv.y * (boost ? 48 : 24) * dt);
+    v.addScaledVector(this.right, mv.x * 9 * dt);
+    if (inp.down('jump')) v.y += 15 * dt; if (inp.down('crouch')) v.y -= 18 * dt;
+    v.y -= G * dt;
+    let s = v.length();
+    // the wing: velocity across the heading is turned into velocity along it (losing some on the way)
+    const along = v.dot(h);
+    _v2.copy(h).multiplyScalar(along); _v3.subVectors(v, _v2);                     // _v3: the sideways slip
+    const grip = 1 - Math.exp(-0.13 * s * dt);
+    const slip = _v3.length() * grip; v.addScaledVector(_v3, -grip);
+    if (along > 0) v.addScaledVector(h, slip * 0.55);
+    // lift, square of the airspeed along the wing, at right angles to it in the vertical plane
+    if (along > 0) {
+      _v3.set(0, 1, 0).addScaledVector(h, -h.y); const ul = _v3.length();
+      if (ul > 1e-3) { _v3.divideScalar(ul); v.addScaledVector(_v3, Math.min(G * 1.25, 0.072 * along * along) * dt); }
+    }
+    // drag: quadratic, with air brakes on S
+    s = v.length(); const cd = 0.022 + (mv.y < 0 ? -mv.y * 0.06 : 0); v.multiplyScalar(Math.max(0, 1 - cd * s * dt));
+    // banking into turns, the stall warning, and the feel of speed
+    const turn = inp.look.x / Math.max(dt, 1e-3); this.bank = damp(this.bank || 0, clamp(-turn * 0.06 - mv.x * 0.12, -0.55, 0.55), 5, dt);
+    const stalled = along < 13 && !b.onGround; this.flyStall = damp(this.flyStall || 0, stalled ? 1 : 0, 3, dt);
+    if (stalled && Math.random() < dt * 2) { this.recoilPitch.kick(-0.6); }
+    if (boost && Math.random() < dt * 30) { _v2.copy(this.center).addScaledVector(h, -1.2); ctx.effects._spawn('drop', _v2, _v3.copy(h).multiplyScalar(-rand(6, 12)), { size: rand(0.03, 0.06), life: 0.35, ink: Math.random() < 0.5 ? INK.FIRE : INK.ARCANE, fill: true, gravity: 0, drag: 2, collide: null }); }
+    if (s > 15) for (const side of [-1, 1]) if (Math.random() < dt * 40) {
+      // wingtip vapour trails
+      _v2.copy(this.center).addScaledVector(this.right, side * 1.1).addScaledVector(h, -0.6); _v2.y += 0.1;
+      ctx.effects._spawn('drop', _v2, _v3.copy(v).multiplyScalar(0.15), { size: 0.035 + s * 0.0006, life: 0.5, ink: INK.CLOUD, fill: true, gravity: 0, drag: 3, collide: null });
+    }
+    // the air rushing past: thin white streaks all around the view, more and longer the faster you go
+    if (s > 10) {
+      const k = Math.min(1, (s - 10) / 40), n = Math.floor(dt * (60 + 300 * k) + Math.random());
+      _d.copy(v).divideScalar(s);
+      for (let i = 0; i < n; i++) {
+        // (mostly white air, with thin black comic speed lines that read against the sky)
+        const ang = rand(0, Math.PI * 2), rad = rand(0.9, 4.5), dark = Math.random() < 0.35;
+        _v2.copy(this.eye).addScaledVector(_d, rand(3, 12)).addScaledVector(this.right, Math.cos(ang) * rad); _v2.y += Math.sin(ang) * rad;
+        ctx.effects._spawn('stroke', _v2, _v3.copy(_d).multiplyScalar(-s * rand(0.6, 1.2)), { size: dark ? rand(0.01, 0.02) : rand(0.018, 0.035), life: rand(0.2, 0.34), ink: dark ? INK.BLACK : INK.CLOUD, fill: !dark, gravity: 0, drag: 0, stretch: 0.05 + 0.08 * k, collide: null });
+      }
+      // and drifting motes of dust and petals the flight sweeps through
+      if (Math.random() < dt * 25 * k) { _v2.copy(this.eye).addScaledVector(_d, rand(4, 10)).add(_v3.set(rand(-4, 4), rand(-3, 3), rand(-4, 4))); ctx.effects._spawn('drop', _v2, _v3.set(rand(-0.5, 0.5), rand(-0.3, 0.3), rand(-0.5, 0.5)), { size: rand(0.02, 0.04), life: 1.2, ink: Math.random() < 0.7 ? INK.CLOUD : INK.PINK, fill: true, gravity: 0.3, drag: 1, collide: null }); }
+    }
+    this.windT = (this.windT || 0) - dt; if (this.windT <= 0) { this.windT = 0.14; audio.wind(Math.min(1, s / 55)); }
+    // buffeting: how hard the air is fighting you. It grows with the square of airspeed, with how hard
+    // the wing is turning you (the slip it bleeds off), with braking, and shudders in a stall; now and
+    // then a gust knocks the view
+    const q = Math.min(1, (s / 50) ** 2), turnLoad = Math.min(1, slip / Math.max(dt, 1e-3) * 0.03), brake = mv.y < 0 ? -mv.y * q : 0;
+    this.buffet = damp(this.buffet || 0, Math.min(1.6, q * 0.9 + turnLoad * 0.8 + brake * 0.6 + (boost ? 0.35 : 0) + this.flyStall * 0.7), 6, dt);
+    if (Math.random() < dt * (0.5 + 2.5 * q)) { const g = rand(0.3, 1) * (0.4 + q); this.recoilPitch.kick(rand(-1, 1) * g * 0.35); this.recoilYaw.kick(rand(-1, 1) * g * 0.2); if (q > 0.4) ctx.input.rumble(0.25 * g, 0.15 * g, 90); }
+    // slamming into a wall at speed hurts; touching down slowly lands
+    if (b.hitWall && s > 26) { ctx.effects.shakeAmt += 0.8; this.takeDamage(Math.min(60, (s - 26) * 1.6), null); this.landDip.kick(-4); v.multiplyScalar(0.4); }
+    if (b.onGround && Math.hypot(v.x, v.z) < 9) { this._endFlight(); this.landDip.kick(-3); audio.land(0.8); }
   }
   _startSlide(hs) {
     this.sliding = true; this.slideT = 0; const b = this.body; const boost = clamp(12.8 - hs, 0, 4.5);
@@ -373,7 +456,7 @@ export class Player {
     return null;
   }
   _fireGrapple() {
-    if (this.grapStam < STAM_MIN) { audio.winded(); this.ctx.hud.tip('抓钩需要缓口气', 0.9); return; }
+    if (this.grapStam < STAM_MIN) { audio.winded(); this.ctx.hud.tip('The grapple needs a breather', 0.9); return; }
     const t = this._findGrappleTarget(); if (!t) { audio.empty(); return; }
     this.grapStam -= STAM_FIRE; this.stamPause = STAM_PAUSE;
     const g = this.grapple; g.state = 'fly'; g.anchor.copy(t.point); this._handPos(g.from); g.hook.copy(g.from); g.flyT = 0; g.flyDur = clamp(t.dist / 110, 0.04, 0.6); g.enemy = t.enemy || null; g.mover = t.mover || null; g.t = 0;
@@ -393,7 +476,7 @@ export class Player {
       if (g.mover) g.anchor.copy(g.mover.mesh.position);
       g.flyT += dt; const f = Math.min(1, g.flyT / g.flyDur); g.hook.lerpVectors(g.from, g.anchor, f);
       if (f >= 1) {
-        if (g.enemy) { if (g.enemy.alive) { ctx.enemies.yank(g.enemy, this.center); ctx.game.addScore(30, '拽翻'); audio.grappleHit(); ctx.input.rumble(0.5, 0.5, 90); } this.detachGrapple(false); }
+        if (g.enemy) { if (g.enemy.alive) { ctx.enemies.yank(g.enemy, this.center); ctx.game.addScore(30, 'Yanked down'); audio.grappleHit(); ctx.input.rumble(0.5, 0.5, 90); } this.detachGrapple(false); }
         else { g.state = 'on'; g.len = Math.max(1.5, this.center.distanceTo(g.anchor) * 0.94); g.blockedT = 0; g.t = 0; g.swingT = 0; audio.grappleHit(); audio.reelLoop(true); ctx.hud.grappleTarget(2); ctx.input.rumble(0.3, 0.6, 60); if (b.onGround) { b.vel.y = Math.max(b.vel.y, 5); b.onGround = false; } }
       }
     } else if (g.state === 'on') {
@@ -424,15 +507,23 @@ export class Player {
     const b = this.body, cam = this.camera, mv = this._mv;
     const targetEye = this.crouching ? EYE_CROUCH : EYE_STAND; this.eyeH = this.alive ? damp(this.eyeH, targetEye, 14, dt) : this.eyeH;
     this.recoilPitch.update(dt); this.recoilYaw.update(dt); this.fovKick.update(dt); this.landDip.update(dt);
-    if (this.alive) this.roll = damp(this.roll, -mv.x * 0.022 + (this.sliding ? -0.08 : 0), 9, dt);
-    const sh = this.ctx.effects.shakeAmt; this.ctx.effects.shakeAmt = damp(sh, 0, 7, dt); const shk = Math.min(sh, 1.2);
+    if (this.alive) this.roll = damp(this.roll, -mv.x * 0.022 + (this.sliding ? -0.08 : 0) + (this.flying ? this.bank || 0 : 0), 9, dt);
+    const sh = this.ctx.effects.shakeAmt; this.ctx.effects.shakeAmt = Math.min(5, damp(sh, 0, 7, dt)); const shk = Math.min(sh, 2.6);
     const bobY = Math.abs(Math.sin(this.bobPhase)) * 0.03 * this.bobAmt, bobX = Math.cos(this.bobPhase * 0.5) * 0.018 * this.bobAmt;
     this.eye.set(b.pos.x, b.pos.y + this.eyeH + this.landDip.value * 0.07 + bobY, b.pos.z);
     this.center.set(b.pos.x, b.pos.y + b.height * 0.55, b.pos.z);
-    cam.position.copy(this.eye).addScaledVector(this.right, bobX + (Math.random() - 0.5) * shk * 0.07); cam.position.y += (Math.random() - 0.5) * shk * 0.07;
-    cam.rotation.set(this.pitch + this.recoilPitch.value + (Math.random() - 0.5) * shk * 0.035, this.yaw + this.recoilYaw.value + (Math.random() - 0.5) * shk * 0.035, this.roll + Math.sin(this.bobPhase * 0.5) * 0.004 * this.bobAmt);
+    let bp = 0, by = 0, br = 0, bx = 0, bv = 0;
+    if (this.flying || (this.buffet || 0) > 0.01) {
+      if (!this.flying) this.buffet = damp(this.buffet, 0, 4, dt);
+      const t = this._t || 0, a = this.buffet || 0;
+      const n = (f1, p1, f2, p2, f3, p3) => Math.sin(t * f1 + p1) * 0.55 + Math.sin(t * f2 + p2) * 0.3 + Math.sin(t * f3 + p3) * 0.15;
+      bp = n(11.3, 0, 19.7, 1.7, 37.1, 4.2) * 0.018 * a; by = n(9.1, 2.3, 17.3, 0.4, 31.7, 5.1) * 0.013 * a; br = n(6.7, 1.1, 13.9, 3.3, 27.3, 0.7) * 0.032 * a;
+      bx = n(14.2, 0.9, 23.1, 2.8, 43.7, 1.4) * 0.045 * a; bv = n(12.6, 3.7, 21.4, 0.2, 39.9, 2.6) * 0.05 * a;
+    }
+    cam.position.copy(this.eye).addScaledVector(this.right, bobX + bx + (Math.random() - 0.5) * shk * 0.07); cam.position.y += bv + (Math.random() - 0.5) * shk * 0.07;
+    cam.rotation.set(this.pitch + bp + this.recoilPitch.value + (Math.random() - 0.5) * shk * 0.035, this.yaw + by + this.recoilYaw.value + (Math.random() - 0.5) * shk * 0.035, this.roll + br + Math.sin(this.bobPhase * 0.5) * 0.004 * this.bobAmt);
     const sp3 = b.vel.length();
-    let fov = 82 + clamp((sp3 - 7) / 16, 0, 1) * 8 + (this._sprinting ? 3 : 0) + (this.sliding ? 4 : 0) + (this.grapple.state === 'on' ? 3 : 0) + this.fovKick.value;
+    let fov = 82 + clamp((sp3 - 7) / 16, 0, 1) * 8 + (this._sprinting ? 3 : 0) + (this.sliding ? 4 : 0) + (this.grapple.state === 'on' ? 3 : 0) + (this.flying ? clamp((sp3 - 14) / 45, 0, 1) * 16 : 0) + this.fovKick.value;
     if (this._aiming) fov = this.weapon.adsFov;
     this.fov = damp(this.fov, fov, this._aiming ? 16 : 8, dt); if (Math.abs(cam.fov - this.fov) > 0.01) { cam.fov = this.fov; cam.updateProjectionMatrix(); }
     this.hurtFx = damp(this.hurtFx, 0, 3, dt); this.flashFx = damp(this.flashFx, 0, 10, dt); this.speed = sp3;

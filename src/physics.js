@@ -4,20 +4,36 @@ import * as THREE from 'three';
 const EPS = 1e-4;
 const AX = ['x', 'y', 'z'];
 const _min = new THREE.Vector3(), _max = new THREE.Vector3(), _out = [];
+const _rmin = { x: 0, y: 0, z: 0 }, _rmax = { x: 0, y: 0, z: 0 }, _rayOut = [];
+const VOX_HIT = { min: { x: 0, y: 0, z: 0 }, max: { x: 0, y: 0, z: 0 }, data: { vox: true } };   // what a ray that hits the voxel structure reports as its box
 
 export class World {
   constructor(cell = 8) {
     this.boxes = []; this.cell = cell; this.grid = new Map(); this._qid = 0;
+    // chasms cut by a Void Slash: { O, F, N, w } strips (from O out along F, half width w across N)
+    // where nothing collides, so bodies, debris and rays fall through into the void
+    this.holes = [];
     this.bounds = { min: new THREE.Vector3(-60, -20, -60), max: new THREE.Vector3(60, 80, 60) };
   }
   // wipe the world so a different map can be built into the same instance
-  clear() { this.boxes.length = 0; this.grid.clear(); this._qid = 0; }
+  clear() { this.boxes.length = 0; this.grid.clear(); this._qid = 0; this.holes.length = 0; this.vox = null; }
+  inHole(p, margin = 0) {
+    for (const h of this.holes) {
+      if (!h) continue; const rx = p.x - h.O.x, rz = p.z - h.O.z;
+      if (rx * h.F.x + rz * h.F.z > 0.5 && Math.abs(rx * h.N.x + rz * h.N.z) < h.w - margin) return h;
+    }
+    return null;
+  }
+  // a point moved sideways out of any chasm it is in
+  escapeHole(p) { const h = this.inHole(p); if (!h) return p; const off = (p.x - h.O.x) * h.N.x + (p.z - h.O.z) * h.N.z; const s = off >= 0 ? 1 : -1; p.x += h.N.x * (s * (h.w + 2) - off); p.z += h.N.z * (s * (h.w + 2) - off); return p; }
   addBox(min, max, data = {}) {
     const b = { min: { x: min.x, y: min.y, z: min.z }, max: { x: max.x, y: max.y, z: max.z }, data, id: this.boxes.length, _q: -1 };
     this.boxes.push(b); return b;
   }
   finalize() { this.grid.clear(); for (const b of this.boxes) this._insert(b); }
   removeBox(b) { const i = this.boxes.indexOf(b); if (i < 0) return; this.boxes.splice(i, 1); this.finalize(); }
+  // remove many at once (one rebuild of the grid)
+  removeBoxes(set) { if (!set.size) return; this.boxes = this.boxes.filter((b) => !set.has(b)); this.finalize(); }
   _key(ix, iz) { return (ix + 4096) * 8192 + (iz + 4096); }
   _insert(b) {
     const c = this.cell;
@@ -37,6 +53,8 @@ export class World {
         if (b.min.x < max.x && b.max.x > min.x && b.min.y < max.y && b.max.y > min.y && b.min.z < max.z && b.max.z > min.z) out.push(b);
       }
     }
+    // the destructible voxel structure answers as boxes too (one per solid run in each column)
+    if (this.vox) this.vox.appendBoxes(min, max, out);
     return out;
   }
   overlapsAABB(min, max) { return this.query(min, max, _out).length > 0; }
@@ -98,6 +116,8 @@ export class World {
 
   // Integrate movement for a body {pos, vel, halfW, height, stepHeight, onGround, ...}; sub-steps fast bodies so they never tunnel.
   moveBody(body, dt) {
+    // over a chasm there is nothing to stand on or bump into: just fall
+    if (this.holes.length && this.inHole(body.pos, 0.15)) { body.pos.addScaledVector(body.vel, dt); body.onGround = false; body.hitWall = false; return; }
     const sp = body.vel.length(); const maxStep = Math.max(0.2, body.halfW * 0.8);
     const n = Math.min(10, Math.max(1, Math.ceil((sp * dt) / maxStep)));
     if (n === 1) { this._moveBodyStep(body, dt); return; }
@@ -130,7 +150,15 @@ export class World {
   // Ray vs all boxes (slab test). Returns {dist, point, normal, box} or null.
   raycast(o, d, maxDist = 1000, ignore = null) {
     let best = null, bestT = maxDist, bAxis = -1, bSign = 0;
-    const boxes = this.boxes;
+    // short rays (blood drops, gibs, bullets' last step) only need the boxes in the grid cells they
+    // pass through; long ones, and any cast before the grid is built, test everything
+    let boxes = this.boxes;
+    if (maxDist <= 8 && this.grid.size) {
+      const ex = d.x * maxDist, ey = d.y * maxDist, ez = d.z * maxDist;
+      _rmin.x = Math.min(o.x, o.x + ex) - 0.02; _rmin.y = Math.min(o.y, o.y + ey) - 0.02; _rmin.z = Math.min(o.z, o.z + ez) - 0.02;
+      _rmax.x = Math.max(o.x, o.x + ex) + 0.02; _rmax.y = Math.max(o.y, o.y + ey) + 0.02; _rmax.z = Math.max(o.z, o.z + ez) + 0.02;
+      boxes = this.query(_rmin, _rmax, _rayOut);
+    }
     for (let i = 0; i < boxes.length; i++) {
       const b = boxes[i]; if (ignore && ignore(b)) continue;
       let tmin = 0, tmax = bestT, nAxis = -1, nSign = 0, ok = true;
@@ -144,8 +172,11 @@ export class World {
         if (tmin > tmax) { ok = false; break; }
       }
       if (!ok || nAxis < 0) continue;
+      if (this.holes.length && this.inHole({ x: o.x + d.x * tmin, z: o.z + d.z * tmin })) continue;   // that part of the box is gone
       if (tmin < bestT) { best = b; bestT = tmin; bAxis = nAxis; bSign = nSign; }
     }
+    // and through the voxel grid: whichever is nearer wins
+    if (this.vox) { const h = this.vox.raycast(o, d, bestT); if (h && h.t < bestT) { best = VOX_HIT; bestT = h.t; bAxis = h.axis; bSign = h.sign; } }
     if (!best) return null;
     const point = new THREE.Vector3(o.x + d.x * bestT, o.y + d.y * bestT, o.z + d.z * bestT);
     const normal = new THREE.Vector3(); normal[AX[bAxis]] = bSign;

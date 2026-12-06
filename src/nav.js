@@ -19,9 +19,13 @@ export class NavGrid {
     this.nodes = []; this.cells = new Array(this.nx * this.nz).fill(null);
     this._gen = null; this._searchId = 0;
   }
-  build() {
+  build() { const it = this._steps(); while (!it.next().done); return this; }
+  // The same build, a slice at a time: call buildSliced(ms) each frame until it returns true. Used
+  // when the castle is broken mid-game, so re-planning the enemies' routes never hitches a frame.
+  buildSliced(ms = 3) { if (!this._it) this._it = this._steps(); const t = performance.now(); while (performance.now() - t < ms) { if (this._it.next().done) { this._it = null; return true; } } return false; }
+  *_steps() {
     const w = this.world, c = this.cell;
-    for (let iz = 0; iz < this.nz; iz++) for (let ix = 0; ix < this.nx; ix++) {
+    for (let iz = 0; iz < this.nz; iz++) { yield; for (let ix = 0; ix < this.nx; ix++) {
       const x = this.minX + (ix + 0.5) * c, z = this.minZ + (iz + 0.5) * c;
       _min.set(x - 0.05, -30, z - 0.05); _max.set(x + 0.05, 90, z + 0.05); w.query(_min, _max, _q);
       if (_q.length === 0) continue;
@@ -34,8 +38,10 @@ export class NavGrid {
         const id = this.nodes.length; this.nodes.push({ x, y, z, ix, iz, links: [] });
         const ci = iz * this.nx + ix; (this.cells[ci] || (this.cells[ci] = [])).push(id);
       }
-    }
+    } }
+    let k = 0;
     for (const A of this.nodes) {
+      if ((++k & 255) === 0) yield;
       for (const [dx, dz] of DIRS) {
         const nix = A.ix + dx, niz = A.iz + dz;
         if (nix < 0 || niz < 0 || nix >= this.nx || niz >= this.nz) continue;
@@ -53,7 +59,6 @@ export class NavGrid {
       }
     }
     this._gen = new Int32Array(this.nodes.length); this._g = new Float32Array(this.nodes.length); this._from = new Int32Array(this.nodes.length);
-    return this;
   }
   _hasNodeNear(ix, iz, y1, y2) {
     if (ix < 0 || iz < 0 || ix >= this.nx || iz >= this.nz) return false;
