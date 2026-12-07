@@ -7,6 +7,7 @@ import { rand, clamp, TAU } from './util.js';
 import { SEE_THROUGH } from './physics.js';
 
 const _v = new THREE.Vector3(), _v2 = new THREE.Vector3(), _v3 = new THREE.Vector3(), _m = new THREE.Matrix4(), _q = new THREE.Quaternion(), _s = new THREE.Vector3();
+const _YAX = new THREE.Vector3(0, 1, 0);
 const _t = new THREE.Vector3(), _n = new THREE.Vector3(), _b = new THREE.Vector3(), _p = new THREE.Vector3();
 const VOX = 0.16;                                     // the voxel grid smoke snaps to
 const snap = (x) => Math.round(x / VOX) * VOX;
@@ -18,7 +19,8 @@ const snap = (x) => Math.round(x / VOX) * VOX;
 class VoxelSmoke {
   constructor(scene, max = 1100) {
     this.max = max; this.list = [];
-    this.mesh = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), makeInkMaterial({ ink: INK.SMOKE }), max);
+    // (soft round puffs: the stylized look has no place for the comic's cube smoke)
+    this.mesh = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(0.62, 1), makeInkMaterial({ ink: INK.SMOKE, noTex: true }), max);
     this.mesh.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(max * 3), 3);
     this.mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage); this.mesh.frustumCulled = false; this.mesh.count = 0; scene.add(this.mesh);
   }
@@ -45,13 +47,13 @@ class VoxelSmoke {
     for (let i = 0; i < n; i++) {
       const s = L[i], k = 1 - s.life / s.max;
       const size = s.size * (1 + (s.grow - 1) * Math.min(1, k * 1.8)) * (k > 0.75 ? 1 - (k - 0.75) / 0.25 : 1);
-      const q = Math.max(VOX * 0.5, Math.round(size / (VOX * 0.5)) * VOX * 0.5);     // sizes step too
-      _v.set(snap(s.p.x), snap(s.p.y), snap(s.p.z)); _s.set(q, q, q); _q.identity(); _m.compose(_v, _q, _s); this.mesh.setMatrixAt(i, _m);
+      const q = Math.max(0.05, size) * (1 + 0.08 * Math.sin(s.seed + k * 9.0));
+      _v.copy(s.p); _s.set(q, q * 0.9, q); _q.setFromAxisAngle(_YAX, s.seed); _m.compose(_v, _q, _s); this.mesh.setMatrixAt(i, _m);
       // colour over life: hot glow first, then smoke (lit)
       let ink = INK.SMOKE, fill = 0;
       if (s.arcane && k < 0.35) { ink = k < 0.15 ? INK.ARCANE : INK.PINK; fill = 1; }
       else if (s.hot > 0 && k < s.hot) { ink = k < s.hot * 0.4 ? INK.FIRE : k < s.hot * 0.75 ? INK.ORANGE : INK.RED; fill = 1; }
-      else if (s.dark > 0) ink = INK.BLACK;
+      // (dark smoke keeps the grey smoke colour: iron black reads as blue in the soft light)
       c[i * 3] = ink; c[i * 3 + 1] = fill; c[i * 3 + 2] = 0;
     }
     this.mesh.count = n; this.mesh.instanceMatrix.needsUpdate = true; this.mesh.instanceColor.needsUpdate = true;

@@ -304,7 +304,7 @@ export class Player {
     const ctx = this.ctx, R = 6.4, c = n.pos.clone(); c.y += 0.25;
     ctx.effects.boom(c, R); audio.explosion(c); ctx.input.rumble(0.9, 0.9, 220);
     // the thrower's own fireballs break the castle (everyone else's arrive as 'carve' messages)
-    if (n.mine && ctx.destroy) ctx.destroy(c, 2.7, { push: 12 });
+    if (n.mine && ctx.destroy) ctx.destroy(c, 2.7, { push: 12, hot: 0.7 });
     // bots: the thrower's client reports the damage (host applies it; a client's report is forwarded)
     if (n.mine) ctx.enemies.blastEnemies(c, R, 120, null);
     if (n.mine && ctx.blastBreakables) ctx.blastBreakables(c, R);

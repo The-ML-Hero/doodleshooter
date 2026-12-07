@@ -249,7 +249,9 @@ export class DragonBreath extends Spell {
     this.smokeAcc += dt * 24;
     while (this.smokeAcc >= 1 && N.length > 6) { this.smokeAcc -= 1; const n = N[Math.floor(rand(N.length * 0.45, N.length))]; ctx.spellfx.smoke.spawn(n.p, { hot: 0.32, size: rand(0.16, 0.3), rise: 2.4, vel: _w3.copy(n.v).multiplyScalar(0.3), life: rand(1.0, 1.9) }); }
     this.scorchT -= dt;
-    if (this.scorchT <= 0) for (const n of N) if (n.hitWall) { if (ctx.destroy) ctx.destroy(n.hitWall.point, 0.95, { filter: ctx.WOOD_ONLY, debris: 0.15, hot: 0.5, push: 2 }); ctx.effects.decal(n.hitWall.point, n.hitWall.normal, INK.BLACK, rand(0.5, 0.9), 'splat'); ctx.spellfx.smoke.spawn(n.hitWall.point, { hot: 0.4, size: 0.26, rise: 2.8 }); n.hitWall = null; this.scorchT = 0.1; break; }
+    this.grassT = (this.grassT || 0) - dt;
+    if (this.grassT <= 0 && ctx.grassBurn) { this.grassT = 0.08; for (let k = 0; k < N.length; k += 3) { const nd = N[k]; if (nd.p.y < 1.0) ctx.grassBurn(nd.p, 0.9); } }
+    if (this.scorchT <= 0) for (const n of N) if (n.hitWall) { if (ctx.grassBurn) ctx.grassBurn(n.hitWall.point, 1.3); if (ctx.destroy) ctx.destroy(n.hitWall.point, 0.95, { filter: ctx.WOOD_ONLY, debris: 0.15, hot: 0.5, push: 2 }); ctx.effects.decal(n.hitWall.point, n.hitWall.normal, INK.BLACK, rand(0.5, 0.9), 'splat'); ctx.spellfx.smoke.spawn(n.hitWall.point, { hot: 0.4, size: 0.26, rise: 2.8 }); n.hitWall = null; this.scorchT = 0.1; break; }
     // ten damage ticks a second to anything a flame node touches; it catches fire
     this.tickT -= dt;
     if (this.tickT <= 0) {
@@ -347,7 +349,7 @@ export class StormRod extends Spell {
         ctx.effects.sparks(p, _w3.subVectors(from, p).normalize(), INK.BOLT, 3, 8); from = _w4.copy(p);
       });
       if (!this.targets.length && !this.victim && this.endNormal) {
-        this.drillT = (this.drillT || 0) - 0.035; if (this.drillT <= 0 && ctx.destroy) { this.drillT = 0.2; ctx.destroy(this.endPt, 0.75, { push: 6, debris: 0.5 }); }
+        this.drillT = (this.drillT || 0) - 0.035; if (this.drillT <= 0 && ctx.destroy) { this.drillT = 0.2; ctx.destroy(this.endPt, 0.75, { push: 6, debris: 0.5, hot: 0.6 }); if (ctx.grassBurn) ctx.grassBurn(this.endPt, 0.6); }
         if (Math.random() < 0.3) ctx.effects.decal(this.endPt, this.endNormal, INK.BLACK, rand(0.25, 0.5), 'splat');
         if (Math.random() < 0.4) fx.smoke.spawn(this.endPt, { dark: 1, size: rand(0.1, 0.18), rise: 2, life: 1 });
       }

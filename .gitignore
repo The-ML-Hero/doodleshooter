@@ -1,3 +1,16 @@
 .DS_Store
 node_modules/
 *.log
+
+# raw source asset packs: the game uses the converted copies in assets/mat, assets/grass and
+# assets/foot_soldier/tex (the hand-painted pack's licence forbids redistributing it as a pack,
+# and the props FBX is over GitHub's file size limit)
+assets/HandPainted_Textures_2K_*/
+assets/Materials_Stylized_02/
+assets/Stylized_Grass_Pack_RAW/
+assets/props_textures/
+assets/medieval_fantasy_props.fbx
+assets/foot_soldier/20261207212349_8a14c09b.fbx
+assets/foot_soldier/Run Forward.fbx
+assets/foot_soldier/Standing Aim Recoil.fbx
+assets/foot_soldier/Standing Draw Arrow.fbx

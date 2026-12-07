@@ -83,7 +83,7 @@ function toGeometry(out) {
 class Rubble {
   constructor(vw, scene, max = 6000) {
     this.vw = vw; this.max = max; this.n = 0; this.next = 0; this.list = new Array(max);
-    this.mesh = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), makeInkMaterial({ ink: INK.BLUE, noCut: true }), max);
+    this.mesh = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), makeInkMaterial({ ink: INK.BLUE, noCut: true, matTex: true }), max);
     this.mesh.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(max * 3), 3);
     this.mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage); this.mesh.frustumCulled = false; this.mesh.count = 0; scene.add(this.mesh);
   }

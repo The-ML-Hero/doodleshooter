@@ -2,7 +2,7 @@
 // axis-aligned box colliders, which is what the navigation grid is generated from.
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { makeInkMaterial, INK } from './render.js';
+import { makeInkMaterial, INK, VINK } from './render.js';
 import { rand, choose, TAU } from './util.js';
 import { buildHumanoid } from './enemies.js';
 import { VoxelWorld } from './voxels.js';
@@ -402,7 +402,7 @@ function buildCastle(B, arena = false) {
     else { box(x, 0, z - 1.45, 0.6, 2.6, 0.55, { noCollide: true }); box(x, 0, z + 1.45, 0.6, 2.6, 0.55, { noCollide: true }); for (let i = -2; i <= 2; i++) box(x, 3.2, z + i * 0.5, 0.08, 0.9, 0.08, o); box(x, 3.2, z, 0.08, 0.08, 2.4, o); }
   }
   // a torch on a post: the flame is drawn as a little stack of orange tongues
-  function torch(x, y, z, h = 3) { box(x, y, z, 0.18, h, 0.18, { noCollide: true, ink: WD }); addGeo(new THREE.CylinderGeometry(0.3, 0.16, 0.3, 6).translate(x, y + h + 0.15, z), BK); for (let i = 0; i < 3; i++) addGeo(new THREE.ConeGeometry(0.16 - i * 0.03, 0.6 - i * 0.1, 5).translate(x + (i - 1) * 0.08, y + h + 0.55 + i * 0.08, z), WD); }
+  function torch(x, y, z, h = 3) { (L.lights || (L.lights = [])).push({ pos: new THREE.Vector3(x, y + h + 0.6, z), color: [1.0, 0.55, 0.22], radius: 8, intensity: 2.3, flicker: true }); box(x, y, z, 0.18, h, 0.18, { noCollide: true, ink: WD }); addGeo(new THREE.CylinderGeometry(0.3, 0.16, 0.3, 6).translate(x, y + h + 0.15, z), BK); for (let i = 0; i < 3; i++) addGeo(new THREE.ConeGeometry(0.16 - i * 0.03, 0.6 - i * 0.1, 5).translate(x + (i - 1) * 0.08, y + h + 0.55 + i * 0.08, z), WD); }
   // breakables: barrels, crates, hay bales and straw training dummies
   const barrel = (x, z, y = 0) => breakable('barrel', x, y, z, 1.1, 1.2, 1.1, (g) => { g.add(mesh(new THREE.CylinderGeometry(0.5, 0.45, 1.2, 10).translate(0, 0.6, 0), WD)); for (const yy of [0.25, 0.95]) g.add(mesh(new THREE.TorusGeometry(0.5, 0.04, 4, 14).rotateX(Math.PI / 2).translate(0, yy, 0), BK)); }, { hp: 30, ink: WD });
   const crate = (x, z, y = 0) => breakable('crate', x, y, z, 1.1, 1.1, 1.1, (g) => { g.add(mesh(new THREE.BoxGeometry(1.1, 1.1, 1.1).translate(0, 0.55, 0), WD)); for (const k of [-1, 1]) g.add(mesh(new THREE.BoxGeometry(1.14, 0.12, 0.12).translate(0, 0.55 + k * 0.35, 0.56), BK)); g.add(mesh(new THREE.BoxGeometry(0.12, 1.0, 0.12).rotateZ(0.78).translate(0, 0.55, 0.56), BK)); }, { hp: 30, ink: WD });
@@ -452,6 +452,32 @@ function buildCastle(B, arena = false) {
   // ...and so is the ground under it: eight metres of diggable earth (grass, soil, then rock)
   const VW = B.enableVoxels({ minX: -P - 8, maxX: P + 8, minZ: -P - 8, maxZ: P + 8 }, 44, 8);
   VW.fillGround(GR, LE, INK.STEEL);
+  // Paths: worn cobbles from every gate into the courtyard, wandering a little, with a ragged dirt
+  // border and loose stones strayed into the grass. They are painted into the ground's top layer, so
+  // grass doesn't grow on them and they dig away like the rest of the earth.
+  {
+    const top = VW.gy - 1;
+    const paint = (x, z, ink, overwrite = true) => { const c = VW.cellOf({ x, y: -0.25, z }); const cur = VW.get(c[0], top, c[2]); if (!cur || cur === 255) return; if (!overwrite && cur !== GR + 1) return; VW._set(c[0], top, c[2], ink + 1); };
+    const n1 = (t, s) => Math.sin(t * 0.21 + s) * 0.9 + Math.sin(t * 0.53 + s * 2.3) * 0.4;
+    const path = (ax, az, bx, bz, w, seed) => {
+      const len = Math.hypot(bx - ax, bz - az), ux = (bx - ax) / len, uz = (bz - az) / len, px = -uz, pz = ux;
+      for (let t = 0; t <= len; t += 0.25) {
+        const k = Math.min(1, t / 6, (len - t) / 6);                       // straight at the ends, wandering between
+        const off = n1(t, seed) * 1.3 * k, ww = w * (0.85 + 0.25 * Math.sin(t * 0.7 + seed));
+        const cx = ax + ux * t + px * off, cz = az + uz * t + pz * off;
+        for (let o = -ww - 1.2; o <= ww + 1.2; o += 0.25) {
+          const x = cx + px * o, z = cz + pz * o, ao = Math.abs(o);
+          if (ao <= ww) paint(x, z, VINK.PATH);
+          else if (ao <= ww + 0.6 && Math.random() < 0.55) paint(x, z, VINK.PATH_EDGE, false);
+          else if (Math.random() < 0.035) paint(x, z, VINK.PATH, false);   // a stray stone in the grass
+        }
+      }
+    };
+    let seed = 1;
+    for (const [x, z] of [[-D, 0], [D, 0], [-D, 30], [D, -30], [-D, -30], [D, 30], [0, -D], [0, D], [-30, D], [30, D]]) path(x, z, x * 0.18, z * 0.18, 1.25, seed++ * 1.7);
+    // a looping walk round the middle of the yard
+    for (let a = 0; a < Math.PI * 2; a += 0.05) { const r = 18 + Math.sin(a * 3) * 2; const x = Math.cos(a) * r, z = Math.sin(a) * r; for (let o = -1; o <= 1; o += 0.25) paint(x + Math.cos(a) * o, z + Math.sin(a) * o, Math.abs(o) < 0.8 ? VINK.PATH : VINK.PATH_EDGE); }
+  }
   box(0, 0, -P, 2 * P + T, PH, T); box(0, 0, P, 2 * P + T, PH, T); box(-P, 0, 0, T, PH, 2 * P + T); box(P, 0, 0, T, PH, 2 * P + T);
   // crenellations along the inner edge of the wall walk, and stone courses drawn on the inner faces
   const ci = P - T / 2 + 0.25;
@@ -734,7 +760,7 @@ function buildCastle(B, arena = false) {
       tufts.setMatrixAt(i, m); tufts.instanceColor.setXYZ(i, INK.TUFT, 0, 0);
       if (i < nF) { pv.set(x + rand(-0.4, 0.4), 0, z + rand(-0.4, 0.4)); sv.setScalar(rand(0.8, 1.3)); m.compose(pv, q, sv); flowers.setMatrixAt(i, m); flowers.instanceColor.setXYZ(i, petals[i % petals.length], 0, 0); }
     });
-    for (const im of [tufts, flowers]) { im.frustumCulled = false; im.userData.noShadow = true; scene.add(im); L.meshes.push(im); }
+    for (const im of [tufts, flowers]) { im.frustumCulled = false; im.userData.noShadow = true; im.userData.tufts = true; scene.add(im); L.meshes.push(im); }
     // where the earth is dug out, the grass on it goes too
     const zero = new THREE.Matrix4().makeScale(0, 0, 0); const gone = new Uint8Array(nT);
     const pull = (i) => { gone[i] = 1; tufts.setMatrixAt(i, zero); tufts.instanceMatrix.needsUpdate = true; if (i < nF) { flowers.setMatrixAt(i, zero); flowers.instanceMatrix.needsUpdate = true; } };

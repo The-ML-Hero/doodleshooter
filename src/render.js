@@ -62,13 +62,20 @@ const PAL_GLOW = [
   V(0.30, 0.29, 0.32), V(2.60, 2.05, 1.05), V(1.30, 0.45, 2.60), V(1.50, 2.10, 3.00),
 ];
 // the sun: low in the north-east so it lights the castle side-on and sits in view at the start
-export const LIGHT_WORLD = new THREE.Vector3(0.38, 0.40, -0.83).normalize();
+export const LIGHT_WORLD = new THREE.Vector3(0.42, 0.4, -0.85).normalize();    // a late-afternoon sun (high enough for short shadows)
 export const shared = { uLightDir: { value: new THREE.Vector3(0, 1, 0) }, uTime: { value: 0 },
   // Void Slash chasms (up to three): a strip from uCutO out along uCutF, half width uCutW across uCutN.
   // Everything inside is erased (and has no collision, see World.holes); everything near it melts
   // toward it as uCutMelt rises, glowing molten at the rim. uCutW = 0 means the slot is empty.
   uCutO: { value: [new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3()] }, uCutF: { value: [new THREE.Vector3(0, 0, -1), new THREE.Vector3(0, 0, -1), new THREE.Vector3(0, 0, -1)] },
   uCutN: { value: [new THREE.Vector3(1, 0, 0), new THREE.Vector3(1, 0, 0), new THREE.Vector3(1, 0, 0)] }, uCutW: { value: [0, 0, 0] }, uCutMelt: { value: [0, 0, 0] } };
+// The castle's surface materials: a texture array (colour) and its normal maps, one layer per material,
+// sampled by world position (see inkFrag). Filled in by loadMaterials(); until then voxels keep their
+// flat ink colours. Per ink id: which layer, how many metres one repeat of it covers, and a tint.
+const MAT_FILES = ['stone', 'wood', 'beam', 'roof', 'grass', 'dirt', 'leaves', 'plaster', 'iron', 'bricks', 'flag', 'granite', 'cobble', 'moss'];
+// voxel-only material ids beyond the 24 inks (cells store id + 1)
+export const VINK = { PATH: 24, PATH_EDGE: 25 };
+export const matShared = { tMatC: { value: null }, tMatN: { value: null }, uMatOn: { value: 0 }, uMatLayer: { value: new Array(32).fill(-1) }, uMatTop: { value: new Array(32).fill(-1) }, uMatScale: { value: new Array(32).fill(2) }, uMatTint: { value: Array.from({ length: 32 }, () => new THREE.Vector3(1, 1, 1)) }, uMoss: { value: -1 }, uRough: { value: -1 } };
 const CUT_UNIFORMS = () => ({ uCutO: shared.uCutO, uCutF: shared.uCutF, uCutN: shared.uCutN, uCutW: shared.uCutW, uCutMelt: shared.uCutMelt });
 const CUT_GLSL = /* glsl */`
 uniform vec3 uCutO[3]; uniform vec3 uCutF[3]; uniform vec3 uCutN[3]; uniform float uCutW[3]; uniform float uCutMelt[3];`;
@@ -84,9 +91,23 @@ varying vec3 vWorld;
 #ifdef VERTEX_INK
 attribute float aInk;
 #endif
+#if defined(VERTEX_INK) || defined(MAT_TEX)
+varying vec3 vNormalW;
+#endif
+#ifdef ALBEDO
+varying vec2 vUv; varying vec3 vViewPos;
+#endif
+#include <skinning_pars_vertex>
 void main() {
   vec3 transformed = position;
   vec3 objectNormal = normal;
+  // skinned characters bend to their bones (three sets USE_SKINNING for skinned meshes)
+  #include <skinbase_vertex>
+  #include <skinnormal_vertex>
+  #include <skinning_vertex>
+  #ifdef ALBEDO
+    vUv = uv;
+  #endif
   #ifdef USE_INSTANCING
     transformed = (instanceMatrix * vec4(transformed, 1.0)).xyz;
     objectNormal = mat3(instanceMatrix) * objectNormal;
@@ -109,11 +130,33 @@ void main() {
   }
   vec4 wp = modelMatrix * vec4(transformed, 1.0); vWorld = wp.xyz;
   vNormalV = normalize(normalMatrix * objectNormal);
+  #ifdef ALBEDO
+    vViewPos = -(viewMatrix * wp).xyz;
+  #endif
+  #if defined(VERTEX_INK) || defined(MAT_TEX)
+    vNormalW = normalize(mat3(modelMatrix) * objectNormal);
+  #endif
   gl_Position = projectionMatrix * viewMatrix * wp;
 }`;
 
 const inkFrag = /* glsl */`
 precision highp float;
+#ifdef ALBEDO
+// Textured characters: the G-buffer has no colour channel, so the texel's colour is packed into the
+// ink channel as a negative number, -(1 + r*65536 + g*256 + b) (exact in a 32-bit float), and the
+// composite unpacks it and cel-shades it like any palette colour.
+uniform sampler2D tAlbedo; uniform sampler2D tNormal;
+uniform vec3 uShirt;      // x: hue (0..1) the shirt is recoloured to, y: saturation scale, z: value scale
+uniform float uChar;      // 0..1 burnt black
+varying vec2 vUv; varying vec3 vViewPos;
+vec3 rgb2hsv(vec3 c) { vec4 K = vec4(0.0, -1.0 / 3.0, 2.0 / 3.0, -1.0); vec4 p = mix(vec4(c.bg, K.wz), vec4(c.gb, K.xy), step(c.b, c.g)); vec4 q = mix(vec4(p.xyw, c.r), vec4(c.r, p.yzx), step(p.x, c.r)); float d = q.x - min(q.w, q.y); float e = 1.0e-10; return vec3(abs(q.z + (q.w - q.y) / (6.0 * d + e)), d / (q.x + e), q.x); }
+vec3 hsv2rgb(vec3 c) { vec3 p = abs(fract(c.xxx + vec3(1.0, 2.0 / 3.0, 1.0 / 3.0)) * 6.0 - 3.0); return c.z * mix(vec3(1.0), clamp(p - 1.0, 0.0, 1.0), c.y); }
+#endif
+#if defined(VERTEX_INK) || defined(MAT_TEX)
+uniform sampler2DArray tMatC; uniform sampler2DArray tMatN; uniform float uMatOn;
+uniform float uMatLayer[32]; uniform float uMatTop[32]; uniform float uMatScale[32]; uniform vec3 uMatTint[32]; uniform float uMoss; uniform float uRough;
+varying vec3 vNormalW;
+#endif
 uniform float uInk;
 uniform float uFill;
 uniform float uView;
@@ -128,6 +171,67 @@ void main() {
   if (!gl_FrontFacing) n = -n;
   float ink = uInk; float fill = uFill;
   if (vColorData.a > 0.0) { ink = vColorData.r; fill = vColorData.g; }
+  #if defined(VERTEX_INK) || defined(MAT_TEX)
+  // The castle's materials: stone, wood, roof tiles, grass... projected from the three world axes and
+  // blended by the surface's facing, so every face of every voxel (and the inside of every hole) is
+  // textured without UVs. The colour is packed into the ink channel like a textured character's.
+  if (uMatOn > 0.5 && fill < 0.5 && uView < 0.5) {
+    int id = int(clamp(floor(ink + 0.5), 0.0, 31.0)); float layer = uMatLayer[id];
+    if (layer >= 0.0) {
+      vec3 nw = normalize(vNormalW); vec3 bw = pow(abs(nw), vec3(6.0)); bw /= bw.x + bw.y + bw.z;
+      float sc = 1.0 / uMatScale[id];
+      vec2 ux = vWorld.zy * sc, uy = vWorld.xz * sc, uz = vWorld.xy * sc;
+      vec3 c = vec3(0.0); vec3 dn = vec3(0.0);
+      float hh = 0.0;   // height (normal map blue): low in mortar, gaps and grain
+      if (bw.x > 0.01) { c += texture(tMatC, vec3(ux, layer)).rgb * bw.x; vec3 t0 = texture(tMatN, vec3(ux, layer)).xyz; vec3 t = t0 * 2.0 - 1.0; hh += t0.z * bw.x; dn += vec3(0.0, t.y, t.x * sign(nw.x)) * bw.x; }
+      float ly = uMatTop[id] >= 0.0 ? uMatTop[id] : layer;   // (tops can have their own material: flagstones on stone)
+      if (bw.y > 0.01) { c += texture(tMatC, vec3(uy, ly)).rgb * bw.y; vec3 t0 = texture(tMatN, vec3(uy, ly)).xyz; vec3 t = t0 * 2.0 - 1.0; hh += t0.z * bw.y; dn += vec3(t.x * sign(nw.y), 0.0, t.y) * bw.y; }
+      if (bw.z > 0.01) { c += texture(tMatC, vec3(uz, layer)).rgb * bw.z; vec3 t0 = texture(tMatN, vec3(uz, layer)).xyz; vec3 t = t0 * 2.0 - 1.0; hh += t0.z * bw.z; dn += vec3(t.x * sign(nw.z), t.y, 0.0) * bw.z; }
+      c *= uMatTint[id];
+      c *= mix(0.58, 1.1, smoothstep(0.05, 0.75, hh));                         // deep mortar and gaps
+      if (id == 0 || id == 11) {
+        // stone: every block its own shade, and broad weathering across a wall
+        vec3 cellP = floor((vWorld - nw * 0.05) * 2.0);
+        float hc = fract(sin(dot(cellP, vec3(12.9898, 78.233, 37.719))) * 43758.5453);
+        float wx = fract(sin(dot(floor(vWorld * 0.25), vec3(7.13, 3.71, 5.17))) * 9341.7);
+        c *= (0.9 + 0.2 * hc) * (0.94 + 0.12 * wx) * mix(vec3(1.0), vec3(1.04, 1.0, 0.92), hc * 0.6);
+        if (id == 0) {
+          // wear and tear: the odd block is a rougher replacement stone; moss creeps up from the
+          // ground and in damp patches; grime darkens the foot of every wall
+          vec2 uvD = bw.x > max(bw.y, bw.z) ? ux : bw.y > bw.z ? uy : uz;
+          if (hc < 0.07 && uRough >= 0.0) c = mix(c, texture(tMatC, vec3(uvD * 1.3, uRough)).rgb * vec3(0.95, 0.93, 0.9) * (0.85 + hc * 2.0), 0.85);
+          float wetN = cutNoise(vWorld.xz * 0.18 + vWorld.y * 0.21) * 0.65 + cutNoise(vWorld.xz * 0.6 - vWorld.y * 0.5) * 0.35;
+          float moss = clamp(wetN * 1.7 - 0.85 + (1.0 - smoothstep(0.0, 2.6, vWorld.y)) * 0.7 + max(nw.y, 0.0) * 0.25, 0.0, 1.0);
+          if (uMoss >= 0.0 && moss > 0.01) { vec3 mc = texture(tMatC, vec3(uvD, uMoss)).rgb * vec3(0.95, 1.0, 0.9); c = mix(c, mc, smoothstep(0.15, 0.75, moss)); }
+          c *= mix(0.72, 1.0, smoothstep(0.0, 1.6, vWorld.y + 0.3 * wetN));
+        }
+      }
+      vec3 wn2 = normalize(nw + dn * 0.85);
+      n = normalize((viewMatrix * vec4(wn2, 0.0)).xyz); if (!gl_FrontFacing) n = -n;
+      vec3 b8 = floor(clamp(c, 0.0, 1.0) * 255.0 + 0.5); ink = -(1.0 + b8.r * 65536.0 + b8.g * 256.0 + b8.b);
+    }
+  }
+  #endif
+  #ifdef ALBEDO
+  {
+    // normal map, with the tangent frame worked out from screen derivatives (no tangents needed)
+    vec3 q0 = dFdx(-vViewPos), q1 = dFdy(-vViewPos); vec2 st0 = dFdx(vUv), st1 = dFdy(vUv);
+    vec3 N0 = n; vec3 q1p = cross(q1, N0), q0p = cross(N0, q0);
+    vec3 T = q1p * st0.x + q0p * st1.x, B = q1p * st0.y + q0p * st1.y;
+    float det = max(dot(T, T), dot(B, B)); float sc = det == 0.0 ? 0.0 : inversesqrt(det);
+    vec3 mn = texture2D(tNormal, vUv).xyz * 2.0 - 1.0; mn.xy *= 0.22;   // just a hint of relief: the toon light stays flat
+    vec3 pn = normalize(T * (mn.x * sc) + B * (mn.y * sc) + N0 * mn.z);
+    if (sc > 0.0) n = pn;
+    vec3 c = texture2D(tAlbedo, vUv).rgb;                    // sRGB bytes, decoded by the composite
+    // the shirt is the blue cloth: shift that hue band to this soldier's own colour
+    vec3 h = rgb2hsv(c);
+    float hd = abs(h.x - 0.585); float band = (1.0 - smoothstep(0.06, 0.1, hd)) * smoothstep(0.18, 0.3, h.y) * smoothstep(0.12, 0.2, h.z);
+    vec3 rec = hsv2rgb(vec3(uShirt.x, clamp(h.y * uShirt.y, 0.0, 1.0), clamp(h.z * uShirt.z, 0.0, 1.0)));
+    c = mix(c, rec, band);
+    c = mix(c, vec3(0.05, 0.04, 0.035) + c * 0.08, uChar);
+    if (fill < 0.5) { vec3 b = floor(clamp(c, 0.0, 1.0) * 255.0 + 0.5); ink = -(1.0 + b.r * 65536.0 + b.g * 256.0 + b.b); }
+  }
+  #endif
   #ifndef NO_CUT
   // (voxels and rubble are destroyed for real by the Void Slash, so the cut leaves them alone)
   if (uView < 0.5) for (int i = 0; i < 3; i++) {
@@ -162,7 +266,16 @@ export function makeInkMaterial(opts = {}) {
     },
     vertexShader: inkVert, fragmentShader: inkFrag, side: opts.side ?? THREE.FrontSide,
   });
-  if (opts.vertexInk) m.defines = { VERTEX_INK: 1, NO_CUT: 1 }; else if (opts.noCut) m.defines = { NO_CUT: 1 };
+  if (opts.vertexInk) { m.defines = { VERTEX_INK: 1, NO_CUT: 1 }; Object.assign(m.uniforms, matShared); }
+  // everything else in the world (props, debris, rubble, crates) is textured like the voxels too,
+  // unless it glows, is held in first person or sways in the wind
+  else if (opts.matTex ?? !(opts.fill || opts.view || opts.sway || opts.noTex)) { m.defines = { MAT_TEX: 1, ...(opts.noCut ? { NO_CUT: 1 } : {}) }; Object.assign(m.uniforms, matShared); }
+  else if (opts.noCut) m.defines = { NO_CUT: 1 };
+  if (opts.albedo) {
+    m.defines = { ...(m.defines || {}), ALBEDO: 1 };
+    Object.assign(m.uniforms, { tAlbedo: { value: opts.albedo }, tNormal: { value: opts.normalMap || null }, uShirt: { value: new THREE.Vector3(0.585, 1, 1) }, uChar: { value: 0 } });
+    m.extensions = { derivatives: true };
+  }
   m.inkId = opts.ink ?? INK.BLUE;
   return m;
 }
@@ -204,6 +317,27 @@ export function makeFlameMaterial(opts = {}) {
     uniforms: { uTime: shared.uTime, uInks: { value: new THREE.Vector3(opts.core ?? INK.FIRE, opts.mid ?? INK.ORANGE, opts.tip ?? INK.RED) }, uScroll: { value: opts.scroll ?? 3.0 }, uErode: { value: opts.erode ?? 0.75 }, uAge: { value: 0 } },
     vertexShader: flameVert, fragmentShader: flameFrag, side: THREE.DoubleSide,
   });
+}
+// Load the castle's material textures into two texture arrays (colour, normal) and switch the voxels
+// over to them. Ink ids map to materials here.
+export async function loadMaterials(base = './assets/mat/', size = 1024) {
+  const load = (u) => new Promise((res, rej) => { const im = new Image(); im.onload = () => res(im); im.onerror = rej; im.src = u; });
+  const cv = document.createElement('canvas'); cv.width = cv.height = size; const g = cv.getContext('2d', { willReadFrequently: true });
+  const pack = async (kind) => {
+    const data = new Uint8Array(size * size * 4 * MAT_FILES.length);
+    for (let i = 0; i < MAT_FILES.length; i++) { const im = await load(base + MAT_FILES[i] + '_' + kind + '.jpg'); g.clearRect(0, 0, size, size); g.drawImage(im, 0, 0, size, size); data.set(g.getImageData(0, 0, size, size).data, i * size * size * 4); }
+    const t = new THREE.DataArrayTexture(data, size, size, MAT_FILES.length); t.format = THREE.RGBAFormat; t.type = THREE.UnsignedByteType;
+    t.wrapS = t.wrapT = THREE.RepeatWrapping; t.minFilter = THREE.LinearMipmapLinearFilter; t.magFilter = THREE.LinearFilter; t.generateMipmaps = true; t.anisotropy = 8; t.needsUpdate = true; return t;
+  };
+  matShared.tMatC.value = await pack('color'); matShared.tMatN.value = await pack('normal');
+  const L = (n) => MAT_FILES.indexOf(n);
+  const set = (ink, layer, scale, tint = [1, 1, 1], top = null) => { matShared.uMatLayer.value[ink] = L(layer); matShared.uMatTop.value[ink] = top ? L(top) : -1; matShared.uMatScale.value[ink] = scale; matShared.uMatTint.value[ink].set(...tint); };
+  set(INK.BLUE, 'bricks', 2.0, [0.92, 0.86, 0.8], 'flag'); set(INK.STEEL, 'granite', 3.0, [0.85, 0.85, 0.9]); set(INK.ORANGE, 'wood', 1.8, [1.25, 1.2, 1.15]); set(INK.LEATHER, 'dirt', 3.0);
+  set(VINK.PATH, 'cobble', 2.4, [1.05, 1.02, 0.97]); set(VINK.PATH_EDGE, 'dirt', 2.6, [0.92, 0.88, 0.82]);
+  matShared.uMoss.value = L('moss'); matShared.uRough.value = L('granite');
+  set(INK.RED, 'roof', 2.2); set(INK.GREEN, 'grass', 4.0, [0.82, 0.95, 0.78]);   // (the ground under the grass: a dark mossy forest floor) set(INK.FOLIAGE, 'leaves', 2.2); set(INK.BLACK, 'dirt', 2.5, [0.38, 0.34, 0.32]); set(INK.FIRE, 'granite', 2.0, [1.7, 0.75, 0.32]);
+  set(INK.GOLD, 'plaster', 2.5, [1.15, 0.95, 0.55]); set(INK.PINK, 'plaster', 2.5, [1.1, 0.75, 0.85]); set(INK.CLOUD, 'plaster', 2.5); set(INK.WATER, 'iron', 2.0, [0.5, 0.7, 1.0]);
+  matShared.uMatOn.value = 1;
 }
 export function setInk(mat, ink) { mat.uniforms.uInk.value = ink; mat.inkId = ink; }
 export function setFill(mat, fill) { mat.uniforms.uFill.value = fill ? 1 : 0; }
@@ -261,6 +395,37 @@ vec3 octDecode(vec2 e) {
 vec3 worldAt(vec2 uv, float z) {
   vec4 clip = vec4(uv * 2.0 - 1.0, z * 2.0 - 1.0, 1.0);
   vec4 v = uInvProj * clip; v /= v.w; return (uInvView * vec4(v.xyz, 1.0)).xyz;
+}
+uniform mat4 uViewM; uniform mat4 uProjM;
+// screen-space ambient occlusion: a ring of points around the surface (in the world, pushed out along
+// the normal) projected back to the screen; the ones that end up behind something nearer are occluded
+// Point lights (lanterns, torches, fire, spells): the nearest few, each a warm pool that falls off
+// smoothly to its radius and wraps a little round the form.
+uniform vec4 uPLp[16]; uniform vec4 uPLc[16]; uniform float uPLn;
+vec3 pointLights(vec3 wp, vec3 wn) {
+  vec3 acc = vec3(0.0);
+  for (int i = 0; i < 16; i++) {
+    if (float(i) >= uPLn) break;
+    vec3 L = uPLp[i].xyz - wp; float d = length(L); float r = uPLp[i].w; if (d > r) continue;
+    float att = 1.0 - d / r; att *= att; float nl = clamp((dot(wn, L / max(d, 1e-3)) + 0.3) / 1.3, 0.0, 1.0);
+    acc += uPLc[i].rgb * uPLc[i].a * att * nl;
+  }
+  return acc;
+}
+float ssao(vec3 wp, vec3 wn, float d) {
+  if (d > 70.0) return 1.0;
+  float rad = 0.55 + d * 0.012; float occ = 0.0;
+  vec3 t = normalize(cross(wn, abs(wn.y) < 0.9 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0))); vec3 b = cross(wn, t);
+  float rot = hash21(gl_FragCoord.xy) * 6.2832;
+  for (int i = 0; i < 10; i++) {
+    float fi = float(i); float a = fi * 2.39996 + rot; float r = (fi + 0.5) / 10.0;
+    vec3 sp = wp + (t * cos(a) + b * sin(a)) * rad * r + wn * rad * (0.15 + 0.5 * r);
+    vec4 cl = uProjM * (uViewM * vec4(sp, 1.0)); vec2 suv = cl.xy / cl.w * 0.5 + 0.5;
+    if (suv.x < 0.0 || suv.y < 0.0 || suv.x > 1.0 || suv.y > 1.0) continue;
+    float sd = linDepth(texture2D(tDepth, suv).x); float diff = cl.w - sd;
+    occ += step(0.04, diff) * (1.0 - smoothstep(rad * 0.6, rad * 2.0, diff));
+  }
+  return 1.0 - clamp(occ / 10.0, 0.0, 1.0) * (1.0 - smoothstep(40.0, 70.0, d)) * 0.85;
 }
 // The level's shadows come from a cached static map (redrawn only when the world changes); moving
 // things cast into a small dynamic map that follows the camera. A point is lit only if both agree.
@@ -377,13 +542,19 @@ void main() {
   }
   float d = linDepth(z);
   vec3 wp = worldAt(vUv, z);
-  int id = idOf(s.g);
+  // a textured character packs its own colour into the ink channel (negative); see inkFrag
+  bool albedo = s.g < -0.5;
+  vec3 albC = vec3(0.0);
+  if (albedo) { float pk = -s.g - 1.0; float r8 = floor(pk / 65536.0); float g8 = floor((pk - r8 * 65536.0) / 256.0); float b8 = pk - r8 * 65536.0 - g8 * 256.0; albC = vec3(r8, g8, b8) / 255.0; }
+  int id = albedo ? 6 : idOf(s.g);
   vec3 nV = octDecode(s.ba);
   vec3 wn = normalize(mat3(uInvView) * nV);
   vec3 col; float lightK = 1.0, rimK = 0.0;
   if (s.r < -0.5) col = uGlow[id];
   else {
     vec4 L = uLit[id]; vec3 lit = L.rgb, shd = uShd[id];
+    // (textures are painted darker than the toon palette: lifted to sit in the same bright world)
+    if (albedo) { lit = albC; shd = albC * 0.5; L.a = 0.0; }
     bool isView = s.r > 1.5;
     if (!isView) {
       // Surface detail, all fixed to the world. Each material gets a few layers at different sizes:
@@ -447,27 +618,29 @@ void main() {
         lit *= 1.0 - line * 0.32 * fadeP; shd *= 1.0 - line * 0.25 * fadeP;
       }
     }
+    // Soft stylized lighting: the sun wraps a little round the form, shadows are soft-edged, the sky
+    // fills from above and warm bounce light from below, and ambient occlusion darkens the corners.
     float ndl = dot(wn, uSun);
-    float sh = ndl > -0.1 ? shadowAt(wp + wn * (0.06 + d * 0.0015)) : 0.0;
-    float v = min(smoothstep(0.0, 0.28, ndl), sh);
-    float cell = 5.0 * sc;
-    float light = (ndl > 0.0 ? 1.0 : 0.0) * halftone(gl_FragCoord.xy, v, cell);
-    if (sh < 0.02 || ndl <= 0.0) light = 0.0;
-    lightK = light;
-    vec3 base = mix(shd, lit * uSunCol, light);
-    // sky fill: faces turned up pick up a little blue in shadow, faces turned down a warm bounce
-    base += (1.0 - light) * (uSkyTop * 0.07 * max(wn.y, 0.0) + vec3(0.06, 0.05, 0.02) * max(-wn.y, 0.0));
-    // rim: a hard bright edge, brightest when you look toward the sun
-    float fres = 1.0 - clamp(nV.z, 0.0, 1.0);
-    float rim = smoothstep(0.62, 0.68, fres) * (0.25 + 0.75 * pow(max(dot(dir, uSun), 0.0), 2.0)); rimK = smoothstep(0.55, 0.62, fres);
-    base += uSunCol * lit * rim * 0.45 * (0.4 + 0.6 * sh);
-    // toon specular for metal and water
-    if (L.a > 0.0) {
-      vec3 h = normalize(uSun - dir); float nh = dot(wn, h);
-      float sp = smoothstep(0.955, 0.965, nh) * light; base += vec3(1.0, 0.97, 0.9) * sp * L.a * 0.9;
-      // blood and gore are wet: a wider glint in the light, and a dull sheen that shows even in shadow
-      if (id == 16 || id == 19) { base += vec3(1.0, 0.85, 0.85) * smoothstep(0.9, 0.93, nh) * light * 0.35; base += vec3(0.5, 0.25, 0.3) * smoothstep(0.82, 0.86, dot(wn, normalize(vec3(0.0, 1.0, 0.0) - dir))) * 0.18; }
-    }
+    float sh = ndl > -0.25 ? shadowAt(wp + wn * (0.06 + d * 0.0015)) : 0.0;
+    float wrapL = clamp((ndl + 0.2) / 1.2, 0.0, 1.0);
+    float direct = wrapL * wrapL * (3.0 - 2.0 * wrapL) * sh;
+    lightK = direct;
+    float ao = isView ? 1.0 : ssao(wp, wn, d);
+    vec3 alb = albedo ? lit : lit * 0.86;
+    vec3 skyAmb = mix(vec3(0.52, 0.42, 0.32), vec3(0.42, 0.52, 0.8), wn.y * 0.5 + 0.5);
+    vec3 base = alb * (uSunCol * direct * 1.2 + skyAmb * 0.78 * ao);
+    base += alb * pointLights(wp, wn) * mix(1.0, ao, 0.5);
+    base *= mix(1.0, ao, 0.35);
+    // smoke scatters light: soft and mostly lit through, a little warmer on the sunny side
+    if (id == 20) base = alb * (vec3(0.72, 0.7, 0.68) + uSunCol * 0.45 * wrapL);
+    // a soft sheen from the sun, wider and brighter on metal, water and gore
+    vec3 hv = normalize(uSun - dir); float nh = max(dot(wn, hv), 0.0);
+    float gloss = L.a > 0.0 ? L.a : 0.12;
+    base += uSunCol * pow(nh, L.a > 0.0 ? 60.0 : 24.0) * gloss * 0.5 * sh;
+    // a faint cool rim where surfaces turn away
+    float fres = 1.0 - clamp(nV.z, 0.0, 1.0); rimK = smoothstep(0.55, 0.62, fres);
+    base += uSkyTop * pow(fres, 3.0) * 0.12 * ao;
+    if (id == 16 || id == 19) base += vec3(0.5, 0.25, 0.3) * smoothstep(0.82, 0.86, dot(wn, normalize(vec3(0.0, 1.0, 0.0) - dir))) * 0.18;
     col = base;
   }
   // ---- inside a domain the world is redrawn in ink: paper-white light, ink-black shadow, violet rims;
@@ -499,9 +672,11 @@ void main() {
     float bd = abs(length(wp - uDomC) - uDomR); col += vec3(2.2, 1.3, 3.0) * (1.0 - smoothstep(0.0, 0.6, bd)) * uDom;
   }
   // aerial perspective: distant things fade into the sky colour of their direction
-  float fog = 1.0 - exp(-max(d - 18.0, 0.0) * 0.0065);
+  // aerial haze: starts gently a few metres out, thins with height, warm toward the sun and cool away
+  float fog = 1.0 - exp(-max(d - 20.0, 0.0) * 0.0032);
   fog *= 1.0 - 0.6 * smoothstep(10.0, 90.0, wp.y);
   vec3 fogC = skyBase(normalize(vec3(dir.x, max(dir.y, 0.02) * 0.4, dir.z)));
+  fogC = mix(fogC * vec3(0.9, 0.96, 1.06), fogC * vec3(1.2, 1.0, 0.78), pow(max(dot(dir, uSun), 0.0), 3.0) * 0.9);
   fog *= 1.0 - domIn * 0.75; fogC = mix(fogC, vec3(0.12, 0.06, 0.2), domIn);
   col = mix(col, fogC, clamp(fog, 0.0, 0.92));
 
@@ -618,16 +793,18 @@ vec3 flare(vec2 uv, vec2 sun, float vis) {
 }
 void main() {
   vec3 col = texture2D(tColor, vUv).rgb;
-  col += texture2D(tBloom1, vUv).rgb * 0.55 + texture2D(tBloom2, vUv).rgb * 0.75;
-  col += texture2D(tRays, vUv).rgb * vec3(1.0, 0.86, 0.62) * 0.55;
+  col += texture2D(tBloom1, vUv).rgb * 0.32 + texture2D(tBloom2, vUv).rgb * 0.45;
+  col += texture2D(tRays, vUv).rgb * vec3(1.0, 0.86, 0.62) * 0.35;
   float vis = texture2D(tVis, vec2(0.5)).r * uSunOn;
-  if (uSunOn > 0.0) col += flare(vUv, uSunUv, vis);
-  // soft highlight roll-off instead of a hard clip, keeps the toon colours saturated
-  vec3 k = max(col - 0.82, 0.0); col = min(col, 0.82) + 0.18 * (1.0 - exp(-k / 0.18));
-  // grading: a little extra saturation and a warm lift in the lights
+  if (uSunOn > 0.0) col += flare(vUv, uSunUv, vis) * 0.5;
+  // filmic tone curve (soft shoulder, no hard clip), then the grade: a little contrast and saturation,
+  // warm sunlit tones and cool, slightly violet shadows
+  col *= 1.0;
+  col = (col * (2.51 * col + 0.03)) / (col * (2.43 * col + 0.59) + 0.14);
   float lum = dot(col, vec3(0.299, 0.587, 0.114));
-  col = mix(vec3(lum), col, 1.12);
-  col *= mix(vec3(0.97, 0.98, 1.03), vec3(1.03, 1.0, 0.95), smoothstep(0.3, 0.9, lum));
+  col = mix(vec3(lum), col, 1.3);
+  col *= mix(vec3(0.93, 0.95, 1.06), vec3(1.05, 1.0, 0.92), smoothstep(0.2, 0.85, lum));
+  col = mix(col, col * col * (3.0 - 2.0 * col), 0.18);
   vec2 vc = (vUv - 0.5) * vec2(uAspect, 1.0); float vr = length(vc);
   col *= 1.0 - 0.28 * smoothstep(0.45, 1.15, vr);
   // hurt: red at the edges; low health pulses
@@ -649,7 +826,8 @@ export class InkRenderer {
     this.camera = new THREE.PerspectiveCamera(80, 1, 0.08, 420);
     this.shadowExclude = [];                    // things that should not cast (the first-person rig)
     const depthTexture = new THREE.DepthTexture(2, 2); depthTexture.format = THREE.DepthFormat; depthTexture.type = THREE.FloatType;
-    this.rt = new THREE.WebGLRenderTarget(2, 2, { type: THREE.HalfFloatType, format: THREE.RGBAFormat, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter, depthTexture, depthBuffer: true, stencilBuffer: false, generateMipmaps: false });
+    this.rt = new THREE.WebGLRenderTarget(2, 2, { type: THREE.FloatType,   // 32-bit: textured characters pack 24-bit colour into it
+      format: THREE.RGBAFormat, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter, depthTexture, depthBuffer: true, stencilBuffer: false, generateMipmaps: false });
     const hdr = (w, h) => new THREE.WebGLRenderTarget(w, h, { type: THREE.HalfFloatType, format: THREE.RGBAFormat, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, depthBuffer: false, stencilBuffer: false, generateMipmaps: false });
     this.rtColor = hdr(2, 2); this.rtB1a = hdr(2, 2); this.rtB1b = hdr(2, 2); this.rtB2a = hdr(2, 2); this.rtB2b = hdr(2, 2); this.rtRays = hdr(2, 2);
     this.rtVis = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, format: THREE.RGBAFormat, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter, depthBuffer: false });
@@ -668,7 +846,12 @@ export class InkRenderer {
     // depth-only, but it erases chasms too, so walls that were cut away stop casting shadows
     this.shadowMat = new THREE.ShaderMaterial({
       uniforms: { ...CUT_UNIFORMS() }, side: THREE.DoubleSide, colorWrite: false,
-      vertexShader: `varying vec3 vWorld; void main() { vec3 p = position;
+      vertexShader: `varying vec3 vWorld;
+        #include <skinning_pars_vertex>
+        void main() { vec3 p = position; vec3 transformed = position;
+        #include <skinbase_vertex>
+        #include <skinning_vertex>
+        p = transformed;
         #ifdef USE_INSTANCING
           p = (instanceMatrix * vec4(p, 1.0)).xyz;
         #endif
@@ -682,9 +865,10 @@ export class InkRenderer {
     this.comp = quad(compositeFrag, {
       tScene: { value: this.rt.texture }, tDepth: { value: depthTexture }, tShadow: { value: sdt }, tShadowD: { value: null }, uShadowMatD: { value: null }, uShadowTexelD: { value: null }, uRes: { value: new THREE.Vector2(2, 2) },
       uTime: { value: 0 }, uNear: { value: this.camera.near }, uFar: { value: this.camera.far },
-      uInvProj: { value: new THREE.Matrix4() }, uInvView: { value: new THREE.Matrix4() }, uShadowMat: { value: this.shadowMatrix }, uShadowTexel: { value: new THREE.Vector2(1 / SM, 1 / SM) },
-      uCamPos: { value: new THREE.Vector3() }, uSun: { value: LIGHT_WORLD.clone() }, uSunCol: { value: V(1.0, 0.95, 0.84) },
-      uSkyTop: { value: V(0.22, 0.48, 0.92) }, uSkyHor: { value: V(0.74, 0.87, 0.98) },
+      uInvProj: { value: new THREE.Matrix4() }, uInvView: { value: new THREE.Matrix4() }, uViewM: { value: new THREE.Matrix4() }, uProjM: { value: new THREE.Matrix4() },
+      uPLp: { value: Array.from({ length: 16 }, () => new THREE.Vector4()) }, uPLc: { value: Array.from({ length: 16 }, () => new THREE.Vector4()) }, uPLn: { value: 0 }, uShadowMat: { value: this.shadowMatrix }, uShadowTexel: { value: new THREE.Vector2(1 / SM, 1 / SM) },
+      uCamPos: { value: new THREE.Vector3() }, uSun: { value: LIGHT_WORLD.clone() }, uSunCol: { value: V(1.18, 0.9, 0.62) },
+      uSkyTop: { value: V(0.16, 0.4, 0.88) }, uSkyHor: { value: V(0.86, 0.82, 0.74) },
       uLit: { value: PAL_LIT }, uShd: { value: PAL_SHD }, uGlow: { value: PAL_GLOW },
       uDom: { value: 0 }, uDomC: { value: new THREE.Vector3() }, uDomR: { value: 0 }, uDomFlash: { value: 0 }, uDomT: { value: 0 },
     });
@@ -719,6 +903,23 @@ export class InkRenderer {
   setDomain(k, c, r, flash = 0, t = 0) { const u = this.comp.m.uniforms; u.uDom.value = k; if (c) u.uDomC.value.copy(c); u.uDomR.value = r; u.uDomFlash.value = flash; u.uDomT.value = t; }
   // the level's geometry changed (new level, destruction): redraw the cached static shadow map
   invalidateStaticShadows() { this.staticDirty = true; }
+  // ---- point lights ----
+  // addLight({ pos, color: [r,g,b], radius, intensity, flicker, life }) -> the light (move it, or set
+  // .dead = true to remove it); lights with a life fade out over it and go by themselves
+  addLight(o) { const L = { pos: o.pos.clone ? o.pos.clone() : new THREE.Vector3().copy(o.pos), color: o.color || [1, 0.6, 0.25], radius: o.radius ?? 6, intensity: o.intensity ?? 1.5, flicker: !!o.flicker, life: o.life ?? -1, max: o.life ?? -1, seed: Math.random() * 100, dead: false }; (this.lights || (this.lights = [])).push(L); return L; }
+  clearLights(keep) { this.lights = (this.lights || []).filter((l) => keep && keep(l)); }
+  _uploadLights(u, cam) {
+    const Ls = this.lights || []; const t = performance.now() / 1000; const cp = cam.position, dt = Math.min(0.1, t - (this._lt || t)); this._lt = t;
+    for (const l of Ls) if (l.max > 0) { l.life -= dt; if (l.life <= 0) l.dead = true; }
+    if (Ls.some((l) => l.dead)) this.lights = Ls.filter((l) => !l.dead);
+    const list = (this.lights || []).filter((l) => l.pos.distanceToSquared(cp) < (l.radius + 45) ** 2).sort((a, b) => a.pos.distanceToSquared(cp) - b.pos.distanceToSquared(cp)).slice(0, 16);
+    list.forEach((l, i) => {
+      let k = l.intensity; if (l.flicker) k *= 0.82 + 0.12 * Math.sin(t * 9.1 + l.seed) + 0.06 * Math.sin(t * 23.7 + l.seed * 2.0);
+      if (l.max > 0) k *= Math.max(0, l.life / l.max);
+      u.uPLp.value[i].set(l.pos.x, l.pos.y, l.pos.z, l.radius); u.uPLc.value[i].set(l.color[0], l.color[1], l.color[2], k);
+    });
+    u.uPLn.value = list.length;
+  }
   // feed the real frame time; holds 60 fps by trading resolution (never below 60%)
   autoScale(dt) {
     this._ema += (dt - this._ema) * 0.08;
@@ -776,7 +977,8 @@ export class InkRenderer {
     const onScreen = front ? Math.max(0, 1 - Math.max(Math.abs(su - 0.5), Math.abs(sv - 0.5)) * 1.4) : 0;
     // 3. composite
     const u = this.comp.m.uniforms; u.uTime.value = time; u.uNear.value = cam.near; u.uFar.value = cam.far;
-    u.uInvProj.value.copy(cam.projectionMatrixInverse); u.uInvView.value.copy(cam.matrixWorld); u.uCamPos.value.setFromMatrixPosition(cam.matrixWorld);
+    this._uploadLights(u, cam);
+    u.uInvProj.value.copy(cam.projectionMatrixInverse); u.uInvView.value.copy(cam.matrixWorld); u.uViewM.value.copy(cam.matrixWorldInverse); u.uProjM.value.copy(cam.projectionMatrix); u.uCamPos.value.setFromMatrixPosition(cam.matrixWorld);
     this._pass(this.comp, this.rtColor);
     // 4. bloom, two levels
     const bu = this.bright.m.uniforms; bu.tSrc.value = this.rtColor.texture; bu.uTexel.value.set(1 / this.rtColor.width, 1 / this.rtColor.height);

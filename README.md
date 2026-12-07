@@ -130,6 +130,36 @@ speed lines stream past (more and longer the faster you go), vapour trails strea
 stalls, with the odd gust knocking the view), and hitting a wall fast hurts. Touch down slowly
 to land.
 
+## Look
+
+A fixed golden hour: a low, warm late-afternoon sun with long shadows and cool sky-blue shadows, and
+warm point lights from torches, explosions and Dragon's Breath (the nearest 16 at a time). Soft
+stylized lighting (the sun wraps round forms, soft shadows, sky fill from above and warm bounce
+from below, screen-space ambient occlusion, a filmic tone curve with warm lights and cool shadows,
+gentle aerial haze). The castle's voxels, its props and the rubble are textured from a set of
+hand-painted materials (`assets/mat`, made from the Hand-Painted Survival Textures pack): stone bricks
+on walls with flagstones on their tops, wood planks, clay roof tiles, grass, dirt and rock in the
+ground, leaves in the trees. Their height maps (packed into the normal maps' blue channel) deepen the mortar, tile gaps and wood
+grain, and every half-metre block of stone gets its own shade. Each texture is projected from the three world axes, so every face of
+every voxel, including the inside of a fresh hole, is textured. The ground carries a field of the Stylized Grass Pack's meshes (blades, long stalks, clover, bluebells,
+primroses, veronica, foalfoot, plantain; `src/grass.js`, data in `assets/grass`), laid out on
+camera-following grids and swaying in the wind.
+
+Stone walls wear: moss creeps up from their feet and in damp patches, grime darkens them near the
+ground, and the odd block is a rougher replacement stone. Cobbled paths with ragged dirt borders run
+from every gate into the courtyard and loop round its middle; they are painted into the ground's top
+voxel layer, so grass doesn't grow on them and they dig away like the rest of the earth. Ivy
+(`src/ivy.js`) climbs the stone walls from their feet and from under ledges, wandering and branching,
+in leaves cut from the grass atlas; it is seeded, so every player sees the same strands, and each
+leaf belongs to the wall block it grows on, so it falls away when that block is destroyed.
+
+The grass can be destroyed. A damage map over the ground records how much grass stands, how charred
+it is and whether it is burning. The flamethrower sets it alight wherever its flames run low or
+splash on the ground; fire creeps a little way through the grass and burns out to black stubble,
+setting alight anyone standing in it, and burning enemies light it as they run. Blasts flatten and
+scorch it round the crater (fireballs set it burning), lightning grounding into it lights it, the
+Void Slash chars both sides of its trench, and digging removes it. Nothing grows back.
+
 ## Destruction
 
 The castle is built from about half a million 0.5 m voxels (`src/voxels.js`): walls, towers, floors,
@@ -184,9 +214,32 @@ starts in a different spot.
 
 ## Enemies
 
-Goblin archers, axe berserkers, powder imps that blow up, longbowmen whose aim line you can dodge,
+Foot soldiers (archers), axe berserkers, powder imps that blow up, longbowmen whose aim line you can dodge,
 wyvern hatchlings that dive, ogre arbalesters and shield knights. Bosses rotate every fifth wave: the
 Lich King, the Rune Golem and the Miasma Slime, each with its own moves.
+
+### The foot soldier and his active ragdoll
+
+The basic archers are a textured, Mixamo-rigged character (`assets/foot_soldier`, code in
+`src/soldier.js`), each in his own shirt colour: the shader shifts the blue cloth of the texture to a
+hue picked from his id, so every player in a match sees the same man in the same shirt. He runs,
+draws his bow as he takes aim and plays a release-and-recoil each time he looses an arrow. The
+textures were extracted from the source FBX and shrunk to 1024 (`tex/albedo.jpg`, `tex/normal.png`);
+the game loads the three animation FBX files, which carry the rigged mesh.
+
+He has an active ragdoll, a simple take on the Euphoria idea: fifteen point masses on his joints,
+tied by distance constraints (a rigid torso, fixed-length limbs, knees that only bend forward) and
+colliding with the castle's voxels and props. While alive every point is pulled toward his animated
+pose, measured from his pelvis, so a hit really moves him, and a balance controller tries to keep him
+up: it holds his pelvis over his feet and his torso upright, and when his centre of mass (plus where
+it is heading) leaves his feet he takes a catching step toward it, arms thrown out. Hits shove the
+points near the impact and sap his strength by the damage, so a light hit is a flinch, a hard one a
+stagger with steps, and a heavy one (or a blast, the Void Orb's pull or the grapple's yank) puts him
+down. A shot leg weakens that leg and he limps. Down and alive, he lies still a moment and gets up;
+dead, his muscles let go over half a second and he is a limp body that later blasts can still throw
+about, and that stops costing anything once it settles. Dismemberment works by shrinking the lost
+bone to nothing, capping the joint with a wound and throwing a severed piece.
+
 
 ## How the look works
 

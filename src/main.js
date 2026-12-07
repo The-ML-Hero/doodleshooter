@@ -2,7 +2,7 @@
 // Online play is peer-to-peer: one player's browser hosts the lobby and keeps score, every
 // player runs their own body, and each one tells the others what it did.
 import * as THREE from 'three';
-import { InkRenderer, INK, makeInkMaterial } from './render.js';
+import { InkRenderer, INK, makeInkMaterial, loadMaterials } from './render.js';
 import { World } from './physics.js';
 import { Input } from './input.js';
 import { buildLevel, LEVELS } from './level.js';
@@ -17,8 +17,11 @@ import { audio } from './audio.js';
 import { SpellFX } from './spellfx.js';
 import { Domain } from './domain.js';
 import { spawnVoidOrb, spawnWave, spawnCleave } from './weapons.js';
-import { rand, choose, clamp } from './util.js';
+import { rand, choose, clamp, damp } from './util.js';
 import { detectLan } from './lan.js';
+import { loadSoldier } from './soldier.js';
+import { Grass } from './grass.js';
+import { Ivy } from './ivy.js';
 
 const canvas = document.getElementById('c');
 const R = new InkRenderer(canvas);
@@ -37,17 +40,29 @@ function setLevel(key, on, force = false) {
   level.animated.length = 0; world.clear();
   level = buildLevel(R.scene, world, key, { arena: on }); nav = new NavGrid(world, level.bounds, 1).build();
   ctx.level = level; ctx.nav = nav; if (window.__game) { window.__game.level = level; window.__game.nav = nav; }
-  wireVoxels();
+  wireVoxels(); levelLights();
   R.invalidateStaticShadows(); R.renderer.compile(R.scene, R.camera);
   audio.setTune(key);
 }
+// the level's own lights (torches, lanterns) go to the renderer with each new level
+function levelLights() { R.clearLights(); for (const l of (level.lights || [])) R.addLight(l); }
 const setArena = (on) => setLevel(knownMap(net.active ? (lobby.map || mapKey) : mapKey), on);
 // ---------------- destruction ----------------
 // Every weapon and blast that breaks the castle goes through ctx.destroy: it carves the voxels here
 // and tells the other players, who carve the same hole (the support checks then agree everywhere).
-let navT = -1, navNext = null;
+let navT = -1, navNext = null, grass = null, grassFireT = 0, ivy = null;
+const ivyAtlas = new THREE.TextureLoader().loadAsync('./assets/grass/atlas.png');
 function wireVoxels() {
+  // the dense grass grows on the voxel ground (and replaces the old sparse tufts)
+  if (grass) { grass.dispose(); grass = null; }
+  if (ivy) { ivy.dispose(); ivy = null; }
   const vw = level.vox; if (!vw) return;
+  // ivy grows up the stone walls (the same strands for every player: it's seeded)
+  ivyAtlas.then((atlas) => { if (level.vox !== vw) return; atlas.anisotropy = 4; ivy = new Ivy(R.scene, vw, atlas); if (window.__game) window.__game.ivy = ivy; });
+  grass = new Grass(R.scene); grass.build(vw); for (const m of level.meshes) if (m.userData.tufts) m.visible = false;
+  const onCarve0 = vw.onCarve, onBand0 = vw.onCarveBand;
+  vw.onCarve = (c, r) => { if (onCarve0) onCarve0(c, r); grass.touch(c.x - r, c.z - r, c.x + r, c.z + r); };
+  vw.onCarveBand = (O, F, N, w, a0, a1) => { if (onBand0) onBand0(O, F, N, w, a0, a1); const xs = [], zs = []; for (const a of [a0, a1]) for (const o of [w, -w]) { xs.push(O.x + F.x * a + N.x * o); zs.push(O.z + F.z * a + N.z * o); } grass.touch(Math.min(...xs), Math.min(...zs), Math.max(...xs), Math.max(...zs)); };
   vw.fx = ctx.spellfx;
   // the world changed shape: its cached shadows are stale, and the enemies' routes get rebuilt once
   // it has been quiet for a moment
@@ -68,17 +83,25 @@ const effects = new Effects(R.scene, world);
 const ctx = { scene: R.scene, camera: R.camera, world, level, nav, input, hud, effects, audio, renderer: R };
 ctx.spellfx = new SpellFX(ctx);
 ctx.domain = new Domain(ctx);
-wireVoxels();
+wireVoxels(); levelLights();
+// every explosion flashes the walls around it
+{ const boom0 = effects.boom.bind(effects); effects.boom = (pos, r = 5) => { R.addLight({ pos: pos.clone().add(new THREE.Vector3(0, 0.8, 0)), color: [1.0, 0.55, 0.22], radius: r * 2.6, intensity: 4.5, life: 0.7 }); boom0(pos, r); }; }
+let breathLight = null;
 ctx.destroy = (center, radius, opts = {}, remote = false) => {
   const vw = level.vox; if (!vw) return 0;
   const n = vw.carve(center, radius, opts);
+  // grass near the ground is flattened and scorched round the blast (hot blasts set it alight)
+  if (grass && !opts.filter && center.y < radius + 1.5) grass.blast(center, radius * 1.9, opts.hot ?? 0.15);
   // breakable props (barrels, carts, crates) caught in it break too
   if (!remote && !opts.filter && level.breakables) for (const br of level.breakables) if (br.alive && br.pos.distanceTo(center) < radius + 1) ctx.breakHit(br, 99999, br.pos.clone(), br.pos.clone().sub(center).normalize());
   if (n > 0 && !remote && net.active && inMatch()) net.broadcast('carve', { c: center.toArray().map((v) => +v.toFixed(2)), r: +radius.toFixed(2), w: opts.filter ? 1 : 0 });
   if (n > 30 && !opts.quiet) audio.crumble(center, Math.min(1, n / 600));
   return n;
 };
-ctx.destroyBand = (O, F, N, w, len, opts = {}) => { const vw = level.vox; if (!vw) return 0; const n = vw.carveBand(O, F, N, w, len, opts); if (n > 30) audio.crumble(O.clone().addScaledVector(F, len), Math.min(1, n / 2000)); return n; };
+ctx.destroyBand = (O, F, N, w, len, opts = {}) => { const vw = level.vox; if (!vw) return 0; const n = vw.carveBand(O, F, N, w, len, opts); if (grass) grass.scorchBand(O, F, N, opts.topW ?? w, opts.from ?? 0, len); if (n > 30) audio.crumble(O.clone().addScaledVector(F, len), Math.min(1, n / 2000)); return n; };
+// set grass alight (the flamethrower, burning bodies, fire); a no-op where there is none
+ctx.grassBurn = (p, r = 1) => { if (grass && p.y < 1.4) grass.burn(p, r); };
+ctx.grassBurning = (p) => !!grass && grass.burningAt(p);
 const WOOD_ONLY = (m) => m === INK.ORANGE || m === INK.LEATHER || m === INK.FOLIAGE;
 ctx.WOOD_ONLY = WOOD_ONLY;
 
@@ -108,6 +131,8 @@ const enemies = ctx.enemies = new EnemyManager(ctx);
 const player = ctx.player = new Player(ctx);
 player.name = myName;
 R.shadowExclude.push(player.rig);   // the first-person arms and weapon do not cast onto the world
+loadSoldier();   // the foot soldier's model and clips load in the background
+loadMaterials().then(() => R.invalidateStaticShadows()).catch((e) => console.warn('materials did not load', e));   // the castle's textures
 const net = new Net();
 // served by serve.py? then online play runs over its LAN relay (no internet needed)
 detectLan().then((info) => { if (!info) return; net.lan = info; if (screen === 'online' && !net.active && game.state === 'start') showStart(); });
@@ -927,7 +952,21 @@ function step(now) {
     if (st === 'over') { game.overT += dt; if (net.isHost && game.overT > 8) { net.send('backtolobby', {}); toLobbyScreen(); } else if (!net.isHost && game.overT > 15) { toLobbyScreen(); } }
   }
   ctx.domain.update(dt);
+  // Dragon's Breath lights up what it's burning
+  { const on = player.alive && player.firing && player.weapon.kind === 'flame';
+    if (on && !breathLight) breathLight = R.addLight({ pos: player.eye, color: [1.0, 0.5, 0.18], radius: 9, intensity: 0, flicker: true });
+    if (breathLight) { breathLight.pos.copy(player.eye).addScaledVector(player.forward, 3.5); breathLight.intensity = damp(breathLight.intensity, on ? 2.6 : 0, 10, dt); if (!on && breathLight.intensity < 0.02) { breathLight.dead = true; breathLight = null; } } }
   if (level.vox) level.vox.update(Math.min(dt, 0.033));
+  if (ivy) ivy.update();
+  if (grass) {
+    grass.update(dt, ctx.spellfx, effects);
+    grassFireT -= dt;
+    if (grassFireT <= 0 && grass.burning.size) {
+      grassFireT = 0.25;
+      for (const e of enemies.enemies) if (e.alive && !e.T.flying && e.body.pos.y < 1 && grass.burningAt(e.body.pos)) enemies.ignite(e, 3, 14);
+      if (player.alive && player.body.pos.y < 1 && grass.burningAt(player.body.pos)) { player.takeDamage(4, null); }
+    }
+  }
   // once the castle has been quiet for a moment, re-plan the enemies' routes in the background, a few
   // milliseconds a frame, and swap the new grid in when it is ready
   if (navT > 0) { navT -= dt; if (navT <= 0) { if (level.vox && level.vox.falling.length) navT = 0.5; else navNext = new NavGrid(world, level.bounds, 1); } }
