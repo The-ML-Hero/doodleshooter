@@ -3,7 +3,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { makeInkMaterial, INK, VINK } from './render.js';
-import { rand, choose, TAU } from './util.js';
+import { rand, choose, TAU, uploadRange } from './util.js';
 import { buildHumanoid } from './enemies.js';
 import { VoxelWorld } from './voxels.js';
 
@@ -125,6 +125,8 @@ function createBuilder(scene, world) {
   // a prop that can be broken: its own meshes (so they can fly off) and a tagged collider
   function breakable(kind, x, y, z, w, h, d, build, o = {}) {
     const g = new THREE.Group(); build(g); g.position.set(x, y, z); scene.add(g); L.meshes.push(g);
+    // it stands still until it breaks, so it casts into the cached level shadow and its matrices are fixed
+    g.userData.staticShadow = true; g.updateMatrixWorld(true); g.traverse((o) => { o.matrixAutoUpdate = false; });
     const br = { id: L.breakables.length, kind, group: g, hp: o.hp ?? 1, pos: new THREE.Vector3(x, y + h / 2, z), alive: true, ink: o.ink ?? INK.ORANGE, box: null };
     br.box = collider(x, y, z, w, h, d, { noNav: true }); br.box.data.breakable = br; L.breakables.push(br); return br;
   }
@@ -416,15 +418,23 @@ function buildCastle(B, arena = false) {
   function dragons(n, baseR, baseH, o = {}) {
     const sc = o.scale || 1;
     for (let i = 0; i < n; i++) {
-      const ink = i % 2 ? RF : GR; const m = mat(ink), dark = mat(BK), belly = mat(WD); const g = new THREE.Group();
-      const body = new THREE.Mesh(new THREE.SphereGeometry(1, 10, 8), m); body.scale.set(0.9 * sc, 0.8 * sc, 2.6 * sc); g.add(body);
-      const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.35 * sc, 0.6 * sc, 2.2 * sc, 7), m); neck.rotation.x = Math.PI / 2 - 0.5; neck.position.set(0, 0.7 * sc, 2.7 * sc); g.add(neck);
+      const ink = i % 2 ? RF : GR; const m = mat(ink), dark = mat(BK), belly = mat(WD), eyeM = mat(BK, true); const g = new THREE.Group();
+      // the parts that never move against the body are merged, one mesh per material (the head, tail
+      // and wings swing, so they stay separate): a dragon is drawn twice a frame, body and shadow
+      const fixed = new Map();
+      const part = (geo, material, x, y, z, rx = 0, sx = 1, sy = 1, sz = 1) => {
+        const o = new THREE.Object3D(); o.position.set(x, y, z); o.rotation.x = rx; o.scale.set(sx, sy, sz); o.updateMatrix();
+        if (!fixed.has(material)) fixed.set(material, []); fixed.get(material).push(geo.applyMatrix4(o.matrix));
+      };
+      part(new THREE.SphereGeometry(1, 10, 8), m, 0, 0, 0, 0, 0.9 * sc, 0.8 * sc, 2.6 * sc);
+      part(new THREE.CylinderGeometry(0.35 * sc, 0.6 * sc, 2.2 * sc, 7), m, 0, 0.7 * sc, 2.7 * sc, Math.PI / 2 - 0.5);
       const head = new THREE.Mesh(new THREE.BoxGeometry(0.8 * sc, 0.6 * sc, 1.3 * sc), m); head.position.set(0, 1.3 * sc, 3.8 * sc); g.add(head);
-      for (const sx of [-1, 1]) { const h = new THREE.Mesh(new THREE.ConeGeometry(0.12 * sc, 0.7 * sc, 4), dark); h.position.set(sx * 0.25 * sc, 1.75 * sc, 3.4 * sc); h.rotation.x = -0.9; g.add(h); const e = new THREE.Mesh(new THREE.SphereGeometry(0.1 * sc, 5, 4), mat(BK, true)); e.position.set(sx * 0.3 * sc, 1.45 * sc, 4.1 * sc); g.add(e); }
+      for (const sx of [-1, 1]) { part(new THREE.ConeGeometry(0.12 * sc, 0.7 * sc, 4), dark, sx * 0.25 * sc, 1.75 * sc, 3.4 * sc, -0.9); part(new THREE.SphereGeometry(0.1 * sc, 5, 4), eyeM, sx * 0.3 * sc, 1.45 * sc, 4.1 * sc); }
       const tail = new THREE.Mesh(new THREE.ConeGeometry(0.55 * sc, 4.5 * sc, 6), m); tail.rotation.x = -Math.PI / 2; tail.position.set(0, 0, -4.6 * sc); g.add(tail);
-      const barb = new THREE.Mesh(new THREE.ConeGeometry(0.4 * sc, 0.8 * sc, 3), dark); barb.rotation.x = -Math.PI / 2; barb.position.set(0, 0, -7 * sc); g.add(barb);
-      const bel = new THREE.Mesh(new THREE.BoxGeometry(0.9 * sc, 0.05, 3.5 * sc), belly); bel.position.set(0, -0.75 * sc, 0); g.add(bel);
-      for (let k = 0; k < 5; k++) { const sp = new THREE.Mesh(new THREE.ConeGeometry(0.15 * sc, 0.5 * sc, 4), dark); sp.position.set(0, 0.85 * sc, (1.6 - k * 0.9) * sc); g.add(sp); }
+      part(new THREE.ConeGeometry(0.4 * sc, 0.8 * sc, 3), dark, 0, 0, -7 * sc, -Math.PI / 2);
+      part(new THREE.BoxGeometry(0.9 * sc, 0.05, 3.5 * sc), belly, 0, -0.75 * sc, 0);
+      for (let k = 0; k < 5; k++) part(new THREE.ConeGeometry(0.15 * sc, 0.5 * sc, 4), dark, 0, 0.85 * sc, (1.6 - k * 0.9) * sc);
+      for (const [material, geos] of fixed) { g.add(new THREE.Mesh(mergeGeometries(geos, false), material)); for (const geo of geos) geo.dispose(); }
       const wings = [];
       for (const sx of [-1, 1]) {
         const pivot = new THREE.Group(); pivot.position.set(sx * 0.7 * sc, 0.4 * sc, 0.6 * sc); g.add(pivot);
@@ -763,7 +773,7 @@ function buildCastle(B, arena = false) {
     for (const im of [tufts, flowers]) { im.frustumCulled = false; im.userData.noShadow = true; im.userData.tufts = true; scene.add(im); L.meshes.push(im); }
     // where the earth is dug out, the grass on it goes too
     const zero = new THREE.Matrix4().makeScale(0, 0, 0); const gone = new Uint8Array(nT);
-    const pull = (i) => { gone[i] = 1; tufts.setMatrixAt(i, zero); tufts.instanceMatrix.needsUpdate = true; if (i < nF) { flowers.setMatrixAt(i, zero); flowers.instanceMatrix.needsUpdate = true; } };
+    const pull = (i) => { gone[i] = 1; tufts.setMatrixAt(i, zero); uploadRange(tufts.instanceMatrix, i, 1); if (i < nF) { flowers.setMatrixAt(i, zero); uploadRange(flowers.instanceMatrix, i, 1); } };
     VW.onCarve = (c, r) => { if (c.y - r > 0.3) return; const rr = (r + 0.4) ** 2; for (let i = 0; i < nT; i++) if (!gone[i] && (spots[i][0] - c.x) ** 2 + (spots[i][1] - c.z) ** 2 < rr) pull(i); };
     VW.onCarveBand = (O, F, N, w, a0, a1) => { for (let i = 0; i < nT; i++) { if (gone[i]) continue; const dx = spots[i][0] - O.x, dz = spots[i][1] - O.z, a = dx * F.x + dz * F.z; if (a >= a0 - 0.5 && a <= a1 && Math.abs(dx * N.x + dz * N.z) < w + 0.5) pull(i); } };
   }

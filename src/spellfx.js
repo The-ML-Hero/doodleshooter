@@ -3,7 +3,7 @@
 // G-buffer (so they bloom and never get outlines), smoke voxels are lit, shadowed and outlined.
 import * as THREE from 'three';
 import { makeInkMaterial, makeFlameMaterial, INK } from './render.js';
-import { rand, clamp, TAU } from './util.js';
+import { rand, clamp, TAU, uploadRange } from './util.js';
 import { SEE_THROUGH } from './physics.js';
 
 const _v = new THREE.Vector3(), _v2 = new THREE.Vector3(), _v3 = new THREE.Vector3(), _m = new THREE.Matrix4(), _q = new THREE.Quaternion(), _s = new THREE.Vector3();
@@ -56,7 +56,7 @@ class VoxelSmoke {
       // (dark smoke keeps the grey smoke colour: iron black reads as blue in the soft light)
       c[i * 3] = ink; c[i * 3 + 1] = fill; c[i * 3 + 2] = 0;
     }
-    this.mesh.count = n; this.mesh.instanceMatrix.needsUpdate = true; this.mesh.instanceColor.needsUpdate = true;
+    this.mesh.count = n; uploadRange(this.mesh.instanceMatrix, 0, n); uploadRange(this.mesh.instanceColor, 0, n);
   }
   clear() { this.list.length = 0; this.mesh.count = 0; }
 }

@@ -7,7 +7,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { makeInkMaterial, INK } from './render.js';
-import { rand } from './util.js';
+import { rand, uploadRange } from './util.js';
 import { audio } from './audio.js';
 
 export const VOX = 0.5;          // voxel size (m)
@@ -91,11 +91,11 @@ class Rubble {
     const i = this.next; this.next = (this.next + 1) % this.max; this.n = Math.min(this.n + 1, this.max); this.mesh.count = this.n;
     const r = this.list[i] || (this.list[i] = { p: new THREE.Vector3(), v: new THREE.Vector3(), rot: new THREE.Euler(), spin: new THREE.Vector3(), size: 0, ink: 0, awake: true, t: 0 });
     r.p.copy(p); r.v.copy(vel); r.rot.set(rand(0, 6), rand(0, 6), rand(0, 6)); r.spin.set(rand(-9, 9), rand(-9, 9), rand(-9, 9)); r.size = size; r.ink = ink; r.awake = true; r.t = 0; r.dirty = true;
-    const c = this.mesh.instanceColor.array; c[i * 3] = ink; c[i * 3 + 1] = 0; c[i * 3 + 2] = 0; this.mesh.instanceColor.needsUpdate = true;
+    const c = this.mesh.instanceColor.array; c[i * 3] = ink; c[i * 3 + 1] = 0; c[i * 3 + 2] = 0; uploadRange(this.mesh.instanceColor, i, 1);
   }
   wake(p, radius) { const r2 = radius * radius; for (let i = 0; i < this.n; i++) { const r = this.list[i]; if (r && !r.awake && r.p.distanceToSquared(p) < r2) { r.awake = true; r.v.set(rand(-1, 1), 1, rand(-1, 1)); } } }
   update(dt) {
-    const vw = this.vw, world = vw.world; let changed = false;
+    const vw = this.vw, world = vw.world; let lo = -1, hi = -1;
     // a slice of the sleeping rubble checks each frame that what it rests on is still there
     const slice = Math.ceil(this.n / 30);
     for (let k = 0; k < slice; k++) {
@@ -116,9 +116,9 @@ class Rubble {
         if (Math.abs(r.v.y) < 1.2 && r.v.x * r.v.x + r.v.z * r.v.z < 0.6) { r.awake = false; r.v.set(0, 0, 0); r.rot.x = Math.round(r.rot.x / 1.5708) * 1.5708; r.rot.z = Math.round(r.rot.z / 1.5708) * 1.5708; }
       }
       if (r.p.y < -40) { r.awake = false; r.size = 0.001; }
-      _q.setFromEuler(r.rot); _s.setScalar(r.size); _m.compose(r.p, _q, _s); this.mesh.setMatrixAt(i, _m); changed = true;
+      _q.setFromEuler(r.rot); _s.setScalar(r.size); _m.compose(r.p, _q, _s); this.mesh.setMatrixAt(i, _m); if (lo < 0) lo = i; hi = i;
     }
-    if (changed) this.mesh.instanceMatrix.needsUpdate = true;
+    if (lo >= 0) uploadRange(this.mesh.instanceMatrix, lo, hi - lo + 1);
   }
   clear() { this.n = 0; this.next = 0; this.mesh.count = 0; }
 }

@@ -18924,9 +18924,19 @@ function getSingularSetter( type ) {
 
 // Array of scalars
 
+// Local patch (Kingdom of Dawn): the float and vec3 array setters skip the upload when the values
+// match what this program already holds. Every material in the game shares the same small uniform
+// arrays (the Void Slash chasms), and without this they were re-sent on every material switch.
+
 function setValueV1fArray( gl, v ) {
 
+	const cache = this.cache;
+
+	if ( arraysEqual( cache, v ) ) return;
+
 	gl.uniform1fv( this.addr, v );
+
+	copyArray( cache, v );
 
 }
 
@@ -18942,9 +18952,29 @@ function setValueV2fArray( gl, v ) {
 
 function setValueV3fArray( gl, v ) {
 
+	const cache = this.cache;
+
+	if ( v.length > 0 && v[ 0 ].isVector3 === true && cache.length === v.length * 3 ) {
+
+		let same = true;
+
+		for ( let i = 0, l = v.length; i < l; i ++ ) {
+
+			const e = v[ i ], j = i * 3;
+
+			if ( cache[ j ] !== e.x || cache[ j + 1 ] !== e.y || cache[ j + 2 ] !== e.z ) { same = false; break; }
+
+		}
+
+		if ( same ) return;
+
+	}
+
 	const data = flatten( v, this.size, 3 );
 
 	gl.uniform3fv( this.addr, data );
+
+	if ( v.length > 0 && v[ 0 ].isVector3 === true ) { cache.length = v.length * 3; for ( let i = 0, l = v.length; i < l; i ++ ) { const e = v[ i ], j = i * 3; cache[ j ] = e.x; cache[ j + 1 ] = e.y; cache[ j + 2 ] = e.z; } }
 
 }
 

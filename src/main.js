@@ -19,7 +19,7 @@ import { Domain } from './domain.js';
 import { spawnVoidOrb, spawnWave, spawnCleave } from './weapons.js';
 import { rand, choose, clamp, damp } from './util.js';
 import { detectLan } from './lan.js';
-import { loadSoldier } from './soldier.js';
+import { loadSoldier, buildSoldier, soldierAsset } from './soldier.js';
 import { Grass } from './grass.js';
 import { Ivy } from './ivy.js';
 
@@ -59,7 +59,7 @@ function wireVoxels() {
   const vw = level.vox; if (!vw) return;
   // ivy grows up the stone walls (the same strands for every player: it's seeded)
   ivyAtlas.then((atlas) => { if (level.vox !== vw) return; atlas.anisotropy = 4; ivy = new Ivy(R.scene, vw, atlas); if (window.__game) window.__game.ivy = ivy; });
-  grass = new Grass(R.scene); grass.build(vw); for (const m of level.meshes) if (m.userData.tufts) m.visible = false;
+  grass = new Grass(R.scene, R.renderer); grass.build(vw); for (const m of level.meshes) if (m.userData.tufts) m.visible = false;
   const onCarve0 = vw.onCarve, onBand0 = vw.onCarveBand;
   vw.onCarve = (c, r) => { if (onCarve0) onCarve0(c, r); grass.touch(c.x - r, c.z - r, c.x + r, c.z + r); };
   vw.onCarveBand = (O, F, N, w, a0, a1) => { if (onBand0) onBand0(O, F, N, w, a0, a1); const xs = [], zs = []; for (const a of [a0, a1]) for (const o of [w, -w]) { xs.push(O.x + F.x * a + N.x * o); zs.push(O.z + F.z * a + N.z * o); } grass.touch(Math.min(...xs), Math.min(...zs), Math.max(...xs), Math.max(...zs)); };
@@ -131,7 +131,9 @@ const enemies = ctx.enemies = new EnemyManager(ctx);
 const player = ctx.player = new Player(ctx);
 player.name = myName;
 R.shadowExclude.push(player.rig);   // the first-person arms and weapon do not cast onto the world
-loadSoldier();   // the foot soldier's model and clips load in the background
+// the foot soldier's model and clips load in the background; then one is built off-screen so his
+// skinned shaders are ready before the first one walks in
+loadSoldier().then(() => { if (soldierAsset.ready) R.warm(buildSoldier(null, 0).root).catch(() => {}); });
 loadMaterials().then(() => R.invalidateStaticShadows()).catch((e) => console.warn('materials did not load', e));   // the castle's textures
 const net = new Net();
 // served by serve.py? then online play runs over its LAN relay (no internet needed)
@@ -213,11 +215,11 @@ ctx.breakablesInArc = (pos, dir, range, cosHalf) => level.breakables.filter((br)
 ctx.blastBreakables = (c, R) => { for (const br of level.breakables) if (br.alive && br.pos.distanceTo(c) < R * 0.9) breakProp(br, br.pos.clone().sub(c).normalize(), true); };
 function breakProp(br, dir, local, quiet = false) {
   if (!br.alive) return; br.alive = false; world.removeBox(br.box);
-  const g = br.group, pos = br.pos; const d = dir && dir.lengthSq() > 0.01 ? dir.clone().normalize() : new THREE.Vector3(rand(-1, 1), 1, rand(-1, 1)).normalize();
+  const g = br.group, pos = br.pos; R.invalidateStaticShadows(); const d = dir && dir.lengthSq() > 0.01 ? dir.clone().normalize() : new THREE.Vector3(rand(-1, 1), 1, rand(-1, 1)).normalize();
   if (quiet) { R.scene.remove(g); return; }
   g.updateMatrixWorld(true);
   for (const child of [...g.children]) {
-    child.updateWorldMatrix(true, false); R.scene.attach(child);
+    child.updateWorldMatrix(true, false); R.scene.attach(child); child.traverse((o) => { o.matrixAutoUpdate = true; });
     const v = d.clone().multiplyScalar(rand(2, 6)); v.x += rand(-3, 3); v.z += rand(-3, 3); v.y += rand(2.5, 6.5);
     effects.debris(child, child.position, v, new THREE.Vector3(rand(-9, 9), rand(-9, 9), rand(-9, 9)), { radius: 0.14, blood: false, life: rand(6, 9) });
   }

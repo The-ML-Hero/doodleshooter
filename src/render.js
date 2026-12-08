@@ -901,6 +901,22 @@ export class InkRenderer {
   }
   // the domain: strength k (0..1), centre, radius, a flash that lights the dome, and its age
   setDomain(k, c, r, flash = 0, t = 0) { const u = this.comp.m.uniforms; u.uDom.value = k; if (c) u.uDomC.value.copy(c); u.uDomR.value = r; u.uDomFlash.value = flash; u.uDomT.value = t; }
+  // build the shaders an object will need (G-buffer and shadow) without drawing it, in the background
+  // where the browser allows, so the first time one appears (the first foot soldier) does not stall
+  async warm(obj) {
+    // compiling alone is not enough: drivers finish the work on the first real draw, so it is also drawn
+    // once into the G-buffer and the dynamic shadow map (both are cleared before the next frame uses them)
+    const r = this.renderer, s = new THREE.Scene(); s.add(obj); obj.updateMatrixWorld(true);
+    const keep = []; obj.traverse((o) => { if (o.isMesh) keep.push([o, o.material]); });
+    await r.compileAsync(s, this.camera, this.scene);
+    r.setRenderTarget(this.rt); r.render(s, this.camera);
+    for (const [o] of keep) o.material = this.shadowMat;
+    await r.compileAsync(s, this.shadowCamD, this.scene);
+    r.setRenderTarget(this.rtShadowD); r.render(s, this.shadowCamD);
+    r.setRenderTarget(null);
+    for (const [o, m] of keep) o.material = m;
+    s.remove(obj);
+  }
   // the level's geometry changed (new level, destruction): redraw the cached static shadow map
   invalidateStaticShadows() { this.staticDirty = true; }
   // ---- point lights ----
@@ -937,7 +953,10 @@ export class InkRenderer {
   render(time, fx = {}) {
     shared.uTime.value = time;
     const cam = this.camera, r = this.renderer;
-    cam.updateMatrixWorld(); cam.matrixWorldInverse.copy(cam.matrixWorld).invert();
+    // world matrices once a frame: the scene is drawn up to three times (cached shadow, dynamic shadow,
+    // G-buffer) and three.js would otherwise walk the whole graph again for each
+    this.scene.updateMatrixWorld(); if (!cam.parent) cam.updateMatrixWorld(); cam.matrixWorldInverse.copy(cam.matrixWorld).invert();
+    this.scene.matrixWorldAutoUpdate = false;
     shared.uLightDir.value.copy(LIGHT_WORLD).transformDirection(cam.matrixWorldInverse);
     // 1. shadows. The level (flagged staticShadow) is drawn into a cached map only when it changed;
     //    everything else that casts goes into the small dynamic map round the camera every frame.
@@ -971,6 +990,7 @@ export class InkRenderer {
     this.scene.overrideMaterial = null; for (const o of hidden) o.visible = true;
     // 2. G-buffer
     r.setRenderTarget(this.rt); r.setClearColor(this._clear, 0); r.clear(true, true, false); r.render(this.scene, cam);
+    this.scene.matrixWorldAutoUpdate = true;
     // where the sun is on screen (behind you = off)
     this._sp.copy(cam.position).addScaledVector(LIGHT_WORLD, 300); this._sv.set(this._sp.x, this._sp.y, this._sp.z, 1).applyMatrix4(cam.matrixWorldInverse).applyMatrix4(cam.projectionMatrix);
     const front = this._sv.w > 0; const su = front ? (this._sv.x / this._sv.w) * 0.5 + 0.5 : -9, sv = front ? (this._sv.y / this._sv.w) * 0.5 + 0.5 : -9;

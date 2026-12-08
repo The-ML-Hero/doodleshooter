@@ -4,7 +4,7 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { makeInkMaterial, setFill, setInk, INK } from './render.js';
 import { makeBody, SEE_THROUGH } from './physics.js';
-import { rand, randInt, clamp, damp, wrapAngle, angleLerp, choose, alignYAxis, TAU } from './util.js';
+import { rand, randInt, clamp, damp, wrapAngle, angleLerp, choose, alignYAxis, TAU, uploadRange } from './util.js';
 import { audio } from './audio.js';
 import { soldierAsset, buildSoldier, animateSoldier, severSoldier, placeBow, playOver, Ragdoll } from './soldier.js';
 
@@ -318,7 +318,7 @@ class Projectiles {
       _s.set(p.thick, p.blast ? p.thick : clamp(sp * 0.02, 0.35, 0.9), p.thick); _m.compose(p.pos, _q, _s); this.mesh.setMatrixAt(i, _m);
       const c = this.mesh.instanceColor.array; c[i * 3] = p.ink; c[i * 3 + 1] = 1; c[i * 3 + 2] = 0;
     }
-    this.mesh.count = n; this.mesh.instanceMatrix.needsUpdate = true; this.mesh.instanceColor.needsUpdate = true;
+    this.mesh.count = n; uploadRange(this.mesh.instanceMatrix, 0, n); uploadRange(this.mesh.instanceColor, 0, n);
   }
   _segHitsPlayer(a, b, P, r = 0.5) {
     const cy = P.center; _v.subVectors(b, a); const l2 = _v.lengthSq(); if (l2 < 1e-8) return false;

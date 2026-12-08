@@ -14,6 +14,12 @@ export const wrapAngle = (a) => ((a + Math.PI) % TAU + TAU) % TAU - Math.PI;
 export const angleLerp = (a, b, t) => a + wrapAngle(b - a) * t;
 export const randDir = () => new THREE.Vector3(rand(-1, 1), rand(-1, 1), rand(-1, 1)).normalize();
 export const v3 = (x = 0, y = 0, z = 0) => new THREE.Vector3(x, y, z);
+// Upload only instances [first, first + count) of an instanced attribute. Without a range three.js
+// re-sends the whole buffer, and a big pool (the rubble holds 6000) costs milliseconds a frame.
+export function uploadRange(attr, first, count) {
+  if (count <= 0) return;
+  attr.addUpdateRange(first * attr.itemSize, count * attr.itemSize); attr.needsUpdate = true;
+}
 
 // Damped spring for one scalar (used for camera kicks, weapon recoil, etc.)
 export class Spring {

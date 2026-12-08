@@ -1,14 +1,17 @@
 # Kingdom of Dawn
 
-A first-person sword-and-sorcery survival game with a cel-shaded, storybook look (no ink outlines),
-two-tone toon lighting with comic halftone, a low morning sun with god rays and lens flare.
-Hold a doodled castle against waves of goblins, berserkers, ogres and wyverns: sling spells from an
-arcane staff, roast crowds with a fire wand, pick off archers with a heavy crossbow, turn arrows
-aside with a longsword, hurl fireballs and grapple across the battlements. Play alone, survive with
-friends, or fight them.
+A first-person sword-and-sorcery survival game with a stylized, storybook look: soft toon lighting
+under a low golden-hour sun, hand-painted textures, god rays and lens flare. Hold a voxel castle
+against waves of foot soldiers, berserkers, ogres, powder imps and wyverns: breathe fire from a
+dragon-head staff, chain lightning with the Storm Rod, throw black holes with the Void Orb, parry and
+cut with the Runeblade, hurl fireballs, grapple across the battlements and take to the air. Nearly
+all of it can be blown apart. Play alone, survive with friends, or fight them.
 
-Everything you see is generated in code with three.js. There are no models, textures or sound
-files: the lighting, outlines, sky, clouds, grass, the enemies and the music are all procedural, including the 8-bit themes, one per map (toggle them in settings or with M).
+It runs on three.js with no build step. The castle, its props, the sky, the lighting, most of the
+enemies and all the sound and music are made in code, including the 8-bit themes, one per map
+(toggle them in settings or with M). A few things come from files: hand-painted surface textures
+(`assets/mat`), the meshes of the grass field (`assets/grass`), and the foot soldier's rigged model
+and animations (`assets/foot_soldier`).
 
 ## Running it
 
@@ -24,7 +27,7 @@ then open http://127.0.0.1:8910. On Vercel (or any static host) just deploy the 
 
 - **Solo**: survive the waves. Bosses every fifth wave, checkpoints unlock at wave 5, 10, 15...
 - **Free for all**: up to ten players, first to 20 kills, with a ten minute cap shown on screen that starts once a second player is in. Anyone in the lobby can start. After the death cam a press of any button brings you back with a two second shield; two and a half minutes without input gets you kicked, with a one-click rejoin. Health
-  regenerates after a few seconds out of combat (not while sprinting), so only ammo drops in.
+  regenerates after a few seconds out of combat (not while sprinting), so only mana potions drop in.
 
 Multiplayer is peer-to-peer over WebRTC (PeerJS), so it works from a static host with no game
 server. Under PLAY ONLINE you can Quick Play (joins an open public lobby, or opens one for you),
@@ -183,7 +186,7 @@ geometry rather than voxels, but they are tracked one by one with their collider
 cut that touches one shatters it into rubble, and a piece whose support is gone comes down too, so a
 flight of stairs falls step by step. Barrels, carts and crates in a blast break as well.
 
-How it is kept fast: the voxels are greedy-meshed into 16 m chunks (about 24k triangles for the whole
+How it is kept fast: the voxels are greedy-meshed into 16 m chunks (about 32k triangles for the whole
 castle) and only changed chunks are rebuilt, within a few milliseconds a frame; support checks and
 the enemies' route re-planning are spread over frames; the level's shadows are cached and redrawn only
 when it changes. Physics and rays use the voxel grid directly. In a match, every carve is sent to the
@@ -206,7 +209,7 @@ other players, whose support checks then agree.
   a bandstand where three mariachis never stop playing, a church with a bell tower you can climb and
   a domed second tower, adobe houses with roof stairs, papel picado strung across the square, a
   market of striped stalls and hanging piñatas, a taco cart, cacti and mesas all around. Pots, crates,
-  barrels, cacti and piñatas all break under bullets, blades and blasts; piñatas drop tacos, which are
+  barrels, cacti and piñatas all break under spells, blades and blasts; piñatas drop tacos, which are
   the health pickups here. The map plays its own mariachi waltz.
 
 Pick the map on the main menu for solo; the host picks it in the lobby for a match, and everyone
@@ -260,6 +263,27 @@ view normal, plus depth. A chain of full-screen passes in `src/render.js` builds
 
 The material ids live in `INK` (the first six keep their old pen names: `BLUE` is stone, `ORANGE` is
 wood, `GREEN` is grass, `PINK` is magic). Tune the look in the `PAL_*` tables and `LIGHT_WORLD`.
+
+## Performance notes
+
+Most of a frame's CPU time goes to drawing: the scene is drawn up to three times a frame (the cached
+level shadow, the shadow of moving things, the G-buffer), roughly 350 draw calls for the G-buffer
+in a busy wave. A few rules keep it in check:
+
+- World matrices are updated once a frame in `InkRenderer.render`, not once per pass.
+- Things that never move are drawn into the cached level shadow (`userData.staticShadow`) with
+  `matrixAutoUpdate` off: the voxel chunks, the prop tiles and the breakable props until they break.
+  Whatever changes them calls `invalidateStaticShadows()`.
+- Instanced pools upload only the instances that changed (`uploadRange` in `src/util.js`); the rubble
+  pool alone holds 6000. The grass damage map sends only the changed rectangle to the GPU.
+- New shader variants are compiled and drawn once off-screen before they are needed
+  (`InkRenderer.warm`, used for the foot soldier), so the first one on screen does not hitch.
+- `vendor/three/three.module.js` (r170) carries one local patch: float and vec3 uniform arrays are
+  only re-sent when their values change. Every material shares the castle's material tables and the
+  Void Slash chasm arrays, which were otherwise re-sent on every material switch. Keep it when
+  upgrading three.js.
+
+The renderer also trades resolution for frame rate on its own (`autoScale`, never below 60%).
 
 ## Browser shortcuts
 

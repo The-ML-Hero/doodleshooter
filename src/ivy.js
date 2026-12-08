@@ -5,6 +5,7 @@
 import * as THREE from 'three';
 import { shared, INK } from './render.js';
 import { VOX } from './voxels.js';
+import { uploadRange } from './util.js';
 
 // leaf cut-outs in the grass atlas (u0, v0, u1, v1)
 const LEAVES = [[0.3125, 0.293, 0.539, 0.504], [0.133, 0.488, 0.324, 0.676]];
@@ -102,12 +103,11 @@ export class Ivy {
   update() {
     const cells = this.vw.cells, L = this.leaves; if (!L.length) return;
     const zero = this._zero || (this._zero = new THREE.Matrix4().makeScale(0, 0, 0));
-    const n = Math.min(L.length, 700); const touched = new Set();
+    const n = Math.min(L.length, 700);
     for (let k = 0; k < n; k++) {
       this.scan = (this.scan + 1) % L.length; const lf = L[this.scan];
-      if (!lf.gone && !cells[lf.cell]) { lf.gone = true; lf.mesh.setMatrixAt(lf.i, zero); touched.add(lf.mesh); }
+      if (!lf.gone && !cells[lf.cell]) { lf.gone = true; lf.mesh.setMatrixAt(lf.i, zero); uploadRange(lf.mesh.instanceMatrix, lf.i, 1); }
     }
-    for (const m of touched) m.instanceMatrix.needsUpdate = true;
   }
   dispose() { for (const m of this.meshes) { this.scene.remove(m); m.geometry.dispose(); m.material.dispose(); } this.meshes = []; this.leaves = []; }
 }

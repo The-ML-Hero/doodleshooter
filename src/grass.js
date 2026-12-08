@@ -80,8 +80,9 @@ void main() {
 }`;
 
 export class Grass {
-  constructor(scene) {
-    this.scene = scene; this.meshes = []; this.ready = false; this.burning = new Map(); this.tickT = 0; this.dirty = false; this.mask = null;
+  // renderer (optional) lets damage go up as just the changed rectangle instead of the whole map
+  constructor(scene, renderer = null) {
+    this.scene = scene; this.renderer = renderer; this.rect = null; this.meshes = []; this.ready = false; this.burning = new Map(); this.tickT = 0; this.dirty = false; this.mask = null;
     this.maskTex = new THREE.DataTexture(new Uint8Array(4), 1, 1); this.maskTex.needsUpdate = true;
     this.uMask = { value: new THREE.Vector4(0, 0, 1, 1) };
     this._load();
@@ -126,6 +127,7 @@ export class Grass {
   _cellOf(px, pz) { return [Math.floor((px - this.vw.ox) / RES), Math.floor((pz - this.vw.oz) / RES)]; }
   _each(px, pz, r, fn) {
     if (!this.mask) return; const [cx, cz] = this._cellOf(px, pz); const n = Math.ceil(r / RES);
+    this._mark(cx - n, cz - n); this._mark(cx + n, cz + n);
     for (let z = Math.max(0, cz - n); z <= Math.min(this.D - 1, cz + n); z++) for (let x = Math.max(0, cx - n); x <= Math.min(this.W - 1, cx + n); x++) {
       const wx = this.vw.ox + (x + 0.5) * RES, wz = this.vw.oz + (z + 0.5) * RES; const d = Math.hypot(wx - px, wz - pz); if (d > r) continue;
       fn((x + this.W * z) * 4, d / r);
@@ -138,7 +140,7 @@ export class Grass {
     const x0 = Math.max(0, Math.floor((minX - vw.ox) / RES)), x1 = Math.min(this.W - 1, Math.floor((maxX - vw.ox) / RES));
     const z0 = Math.max(0, Math.floor((minZ - vw.oz) / RES)), z1 = Math.min(this.D - 1, Math.floor((maxZ - vw.oz) / RES));
     for (let z = z0; z <= z1; z++) for (let x = x0; x <= x1; x++) { const i = (x + this.W * z) * 4; if (!this._grows(x, z)) { this.mask[i] = 0; this.mask[i + 2] = 0; this.burning.delete(i); } }
-    this.dirty = true;
+    this._mark(x0, z0); this._mark(x1, z1); this.dirty = true;
   }
   // set it alight (the flamethrower, burning things, fireballs)
   burn(p, r = 1.0) { this._each(p.x, p.z, r, (i) => { const M = this.mask; if (M[i] > 40 && M[i + 1] < 230) { M[i + 2] = 255; this.burning.set(i, 2.2 + Math.random()); } }); }
@@ -151,7 +153,7 @@ export class Grass {
     if (!this.mask) return;
     for (let a = a0; a < a1; a += RES) for (const side of [-1, 1]) for (let o = w; o < w + 4; o += RES) {
       const px = O.x + F.x * a + N.x * o * side, pz = O.z + F.z * a + N.z * o * side; const [x, z] = this._cellOf(px, pz);
-      if (x < 0 || z < 0 || x >= this.W || z >= this.D) continue; const i = (x + this.W * z) * 4; const k = 1 - (o - w) / 4;
+      if (x < 0 || z < 0 || x >= this.W || z >= this.D) continue; const i = (x + this.W * z) * 4; const k = 1 - (o - w) / 4; this._mark(x, z);
       this.mask[i + 1] = Math.max(this.mask[i + 1], Math.round(255 * k)); this.mask[i] = Math.min(this.mask[i], Math.round(255 * (0.3 + 0.7 * (1 - k))));
     }
     this.dirty = true;
@@ -166,14 +168,14 @@ export class Grass {
       const step = 0.1 - this.tickT; this.tickT = 0.1; const M = this.mask, W = this.W;
       const spread = [];
       for (const [i, left] of this.burning) {
+        const c = i / 4, x = c % W, z = (c - x) / W; this._mark(x, z);
         const t = left - step; M[i + 1] = Math.min(255, M[i + 1] + 30); M[i] = Math.max(Math.min(M[i], 60), M[i] - 22);
         if (t <= 0) { M[i + 2] = 0; this.burning.delete(i); continue; }
         this.burning.set(i, t); M[i + 2] = Math.round(255 * Math.min(1, t / 1.2));
-        const c = i / 4, x = c % W, z = (c - x) / W;
         if (Math.random() < 0.016) for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) { const X = x + dx, Z = z + dz; if (X < 0 || Z < 0 || X >= W || Z >= this.D) continue; const j = (X + W * Z) * 4; if (M[j] > 90 && M[j + 1] < 120 && !this.burning.has(j) && Math.random() < 0.5) spread.push(j); }
       }
-      for (const j of spread) { M[j + 2] = 255; this.burning.set(j, 2.0 + Math.random() * 1.2); }
-      if (this.burning.size > 2500) { let k = 0; for (const key of this.burning.keys()) { if (k++ > 600) break; M[key + 2] = 0; this.burning.delete(key); } }   // (never a firestorm the frame rate can't take)
+      for (const j of spread) { M[j + 2] = 255; this.burning.set(j, 2.0 + Math.random() * 1.2); const c = j / 4, x = c % W; this._mark(x, (c - x) / W); }
+      if (this.burning.size > 2500) { let k = 0; for (const key of this.burning.keys()) { if (k++ > 600) break; M[key + 2] = 0; this.burning.delete(key); const c = key / 4, x = c % W; this._mark(x, (c - x) / W); } }   // (never a firestorm the frame rate can't take)
       this.dirty = true;
     }
     // flames and smoke over a handful of the burning patches each frame
@@ -186,7 +188,28 @@ export class Grass {
         else fx.smoke.spawn(p, { dark: 1, size: rand(0.14, 0.26), rise: 1.8, life: rand(1, 2), hot: 0.2 });
       }
     }
-    if (this.dirty) { this.dirty = false; this.maskTex.needsUpdate = true; }
+    if (this.dirty) { this.dirty = false; this._upload(); }
+  }
+  // grow the changed rectangle (in map cells) to take in cell x, z
+  _mark(x, z) {
+    x = Math.max(0, Math.min(this.W - 1, x)); z = Math.max(0, Math.min(this.D - 1, z));
+    const r = this.rect; if (!r) { this.rect = [x, z, x, z]; return; }
+    if (x < r[0]) r[0] = x; if (z < r[1]) r[1] = z; if (x > r[2]) r[2] = x; if (z > r[3]) r[3] = z;
+  }
+  // send the changed rectangle to the GPU. Re-sending the whole map ten times a second while grass
+  // burns stalled the frame on integrated GPUs. (Straight GL rather than copyTextureToTexture, which
+  // reads pixel-store state back with getParameter, a round trip to the GPU process each time.)
+  _upload() {
+    const r = this.rect; this.rect = null; const R = this.renderer;
+    const tex = R && R.properties.get(this.maskTex).__webglTexture;
+    if (!r || !tex) { this.maskTex.needsUpdate = true; return; }   // not on the GPU yet: it goes up whole
+    const gl = R.getContext();
+    R.state.bindTexture(gl.TEXTURE_2D, tex);
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false); gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false); gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
+    gl.pixelStorei(gl.UNPACK_ROW_LENGTH, this.W); gl.pixelStorei(gl.UNPACK_SKIP_PIXELS, r[0]); gl.pixelStorei(gl.UNPACK_SKIP_ROWS, r[1]);
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, r[0], r[1], r[2] - r[0] + 1, r[3] - r[1] + 1, gl.RGBA, gl.UNSIGNED_BYTE, this.mask);
+    gl.pixelStorei(gl.UNPACK_ROW_LENGTH, 0); gl.pixelStorei(gl.UNPACK_SKIP_PIXELS, 0); gl.pixelStorei(gl.UNPACK_SKIP_ROWS, 0);
+    R.state.unbindTexture();
   }
   dispose() { this.disposed = true; for (const m of this.meshes) { this.scene.remove(m); m.geometry.dispose(); m.material.dispose(); } this.meshes = []; this.maskTex.dispose(); }
 }

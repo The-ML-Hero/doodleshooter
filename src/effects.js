@@ -1,7 +1,7 @@
 // Particles (ink droplets/strokes), decals (blood splats, bullet holes), rigid gibs, tracers.
 import * as THREE from 'three';
 import { makeInkMaterial, INK } from './render.js';
-import { rand, randInt, clamp, lerp, TAU } from './util.js';
+import { rand, randInt, clamp, lerp, TAU, uploadRange } from './util.js';
 import { SEE_THROUGH } from './physics.js';
 
 const _v = new THREE.Vector3(), _v2 = new THREE.Vector3(), _d = new THREE.Vector3(), _prev = new THREE.Vector3();
@@ -81,7 +81,7 @@ export class Effects {
       _s.set(size, size * rand(0.7, 1.3), 1);
     }
     this._write(pool, i, _v, _q, _s, ink, glows(ink));
-    pool.mesh.instanceMatrix.needsUpdate = true; pool.mesh.instanceColor.needsUpdate = true;
+    uploadRange(pool.mesh.instanceMatrix, i, 1); uploadRange(pool.mesh.instanceColor, i, 1);
     return { pool, i };
   }
   // Find the surface a mark should actually sit on. Casting back along the normal catches the
@@ -325,7 +325,7 @@ export class Effects {
       const g = this.growing[i]; g.t += dt; const f = Math.min(1, g.t / g.dur); const e = 1 - (1 - f) * (1 - f);
       if (g.blob) _s.set(g.size * e * g.sx, g.h * Math.sqrt(e), g.size * e); else _s.set(g.size * e, g.size * e, 1);
       this._write(g.pool, g.i, g.pos, g.quat, _s, g.ink, glows(g.ink));
-      g.pool.mesh.instanceMatrix.needsUpdate = true; g.pool.mesh.instanceColor.needsUpdate = true;
+      uploadRange(g.pool.mesh.instanceMatrix, g.i, 1); uploadRange(g.pool.mesh.instanceColor, g.i, 1);
       if (f >= 1) this.growing.splice(i, 1);
     }
     // debris
@@ -377,7 +377,7 @@ export class Effects {
       }
     }
     drops.mesh.count = di; strokes.mesh.count = si;
-    drops.mesh.instanceMatrix.needsUpdate = true; drops.mesh.instanceColor.needsUpdate = true;
-    strokes.mesh.instanceMatrix.needsUpdate = true; strokes.mesh.instanceColor.needsUpdate = true;
+    uploadRange(drops.mesh.instanceMatrix, 0, di); uploadRange(drops.mesh.instanceColor, 0, di);
+    uploadRange(strokes.mesh.instanceMatrix, 0, si); uploadRange(strokes.mesh.instanceColor, 0, si);
   }
 }
